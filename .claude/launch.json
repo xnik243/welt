@@ -4,7 +4,7 @@
     {
       "name": "welt",
       "runtimeExecutable": "cmd",
-      "runtimeArgs": ["/c", "cd /d Z:\welt && target\release\welt-server.exe"],
+      "runtimeArgs": ["/c", "cd /d Z:\\welt && target\\release\\welt-server.exe"],
       "port": 8095,
       "autoPort": false,
       "url": "http://127.0.0.1:8095"
