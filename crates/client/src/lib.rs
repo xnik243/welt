@@ -2,8 +2,8 @@
 //! Leistungsanzeige (F3) und Messflug (?messflug). JS (web/main.js) liefert Eingaben, Netz und Worker-Ergebnisse.
 mod gfx;
 
-use gfx::{ChunkGpu, Env, Gfx, Inst};
-use glam::{Mat4, Vec3, Vec4};
+use gfx::{ChunkGpu, Env, Gfx, Inst, PlantDraw};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 use welt_shared::gen;
@@ -13,7 +13,8 @@ use welt_shared::vox::{self, Key, Vox, CS, SURF, WX, WY};
 
 const DAY: f64 = 1200.0; // Sekunden je Tag
 const START_PHASE: f64 = 0.14; // Vormittag
-const SHADOW_R: f32 = 96.0;
+/// Halbe Breite der Schatten-Kaskaden in m (nah, fern).
+const SHADOW_R: [f32; 2] = [40.0, 220.0];
 /// Sichtweite in Chunks je Stufe (Eco, Hoch, Ultra, Extrem).
 const RADIUS: [i32; 4] = [8, 12, 16, 20];
 const EYE: f32 = 1.62;
@@ -30,7 +31,33 @@ struct Col {
     have: u32,
     inflight: Option<(u32, f64)>,
     keys: Vec<Key>,
+    /// Pflanzen-Instanzen (32 Bytes), getrennt nach groß (Bäume, Büsche, Felsen, Quader) und klein (nur in der Nähe)
+    big: Vec<u8>,
+    small: Vec<u8>,
+    water: Vec<u8>,
 }
+
+impl Col {
+    fn new() -> Col {
+        Col { want: 1, have: 0, inflight: None, keys: Vec::new(), big: Vec::new(), small: Vec::new(), water: Vec::new() }
+    }
+}
+
+/// Sichtweiten je Art (welt_shared::flora::Art): bis LOD 0, bis LOD 1, sichtbar bis; `far` = Sichtweite, `q` = Stufenfaktor.
+fn ranges(art: u32, far: f32, q: f32) -> [f32; 3] {
+    match art {
+        0 => [45.0, 130.0, far],
+        1 => [25.0, 60.0, 170.0],
+        2 => [55.0 * q; 3],
+        3 => [38.0 * q; 3],
+        4 => [35.0, 90.0, 320.0],
+        5 => [40.0 * q; 3],
+        _ => [far; 3],
+    }
+}
+const SMALL_MAX: f32 = 55.0 * 1.3;
+/// Pflanzen werfen nur bis hierher Schatten (nahe, ferne Kaskade); Rand für 6 m Bewegung und lange Abendschatten.
+const SH_BAND: [f32; 2] = [100.0, 300.0];
 
 #[derive(Default)]
 struct Stat {
@@ -83,6 +110,20 @@ pub struct Game {
     edit_cd: f32,
     pos_cd: f32,
     others: Vec<(u32, [f32; 3], f32)>,
+    valley: Option<gen::Valley>,
+    /// Startort für Bilder (?ort=feuer|fluss|wald|ruine|kreis), Look (?look=a), Tageszeit (?zeit=0..1)
+    ort: String,
+    look: u8,
+    phase: f64,
+    flora_dirty: bool,
+    flora_at: Vec3,
+    flora_t: f64,
+    buckets: Vec<Vec<u8>>,
+    inst_buf: Vec<u8>,
+    draws: Vec<PlantDraw>,
+    water_buf: Vec<u8>,
+    sh2: Vec<u32>,
+    flora_tris: [u32; 3],
     tier: u8,
     radius: i32,
     last: f64,
@@ -92,7 +133,7 @@ pub struct Game {
 }
 
 #[wasm_bindgen]
-pub async fn start(canvas: web_sys::HtmlCanvasElement, tier: u8, messflug: bool) -> Result<Game, JsValue> {
+pub async fn start(canvas: web_sys::HtmlCanvasElement, tier: u8, messflug: bool, look: u8, zeit: f64, ort: String) -> Result<Game, JsValue> {
     let (w, h) = (canvas.width(), canvas.height());
     let mut gfx = Gfx::new(canvas, w, h).await.map_err(|e| JsValue::from_str(&e))?;
     let tier = tier.min(3);
@@ -126,6 +167,19 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, tier: u8, messflug: bool)
         edit_cd: 0.0,
         pos_cd: 0.0,
         others: Vec::new(),
+        valley: None,
+        ort,
+        look,
+        phase: if (0.0..=1.0).contains(&zeit) { zeit } else { START_PHASE },
+        flora_dirty: false,
+        flora_at: Vec3::splat(-1e9),
+        flora_t: 0.0,
+        buckets: Vec::new(),
+        inst_buf: Vec::new(),
+        draws: Vec::new(),
+        water_buf: Vec::new(),
+        sh2: Vec::new(),
+        flora_tris: [0; 3],
         tier,
         radius: RADIUS[tier as usize],
         last: 0.0,
@@ -174,6 +228,9 @@ impl Game {
                     h(a).total_cmp(&h(b))
                 });
                 self.yaw = a.unwrap_or(0.0);
+                let v = gen::Valley::new(seed);
+                self.place(&v);
+                self.valley = Some(v);
             }
             S2C::Chunk { k, rle } => {
                 let Some(d) = vox::unrle(&rle) else { return };
@@ -193,6 +250,22 @@ impl Game {
                 self.status = msg;
             }
         }
+    }
+
+    /// modelle.bin übernehmen; Rückgabe [Lagen, davon aus pflanzen_a.jpg, Lagengröße] für das Laden der Texturen.
+    pub fn models(&mut self, b: &[u8]) -> Result<Vec<u32>, JsValue> {
+        let (l, j, s) = self.gfx.set_models(b).map_err(|e| JsValue::from_str(&e))?;
+        self.buckets = vec![Vec::new(); self.gfx.models.len() * 9];
+        self.flora_dirty = true;
+        Ok(vec![l, j, s])
+    }
+
+    /// Eine Mip-Stufe einer Texturlage (kind 0 Boden-Farbe, 1 Boden-Normale, 2 Pflanzen).
+    pub fn tex(&mut self, kind: u32, layers: u32, size: u32, layer: u32, mip: u32, bmp: web_sys::ImageBitmap) {
+        #[cfg(target_arch = "wasm32")]
+        self.gfx.tex(kind as usize, layers, size, layer, mip, &bmp);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (kind, layers, size, layer, mip, bmp);
     }
 
     /// Nächste Nachricht an den Server (undefined, wenn keine).
@@ -234,6 +307,15 @@ impl Game {
         let Some(col) = self.cols.get_mut(&d.col) else { return };
         let Some((gen, t)) = col.inflight.take() else { return };
         col.have = gen;
+        col.big.clear();
+        col.small.clear();
+        for rec in d.plants.chunks_exact(32) {
+            let m = u16::from_le_bytes([rec[28], rec[29]]) as usize;
+            let art = self.gfx.models.get(m).map_or(0, |m| m.art);
+            if matches!(art, 2 | 3 | 5) { col.small.extend_from_slice(rec) } else { col.big.extend_from_slice(rec) }
+        }
+        col.water = d.water;
+        self.flora_dirty = true;
         let old = std::mem::take(&mut col.keys);
         col.keys = d.chunks.iter().map(|c| c.0).collect();
         self.stat.job_ms += (now - t) as f32;
@@ -466,12 +548,13 @@ impl Game {
             for dx in -r..=r {
                 let c = [pc[0] + dx, pc[1] + dz];
                 if dx * dx + dz * dz <= r * r && (0..WX).contains(&c[0]) && (0..WX).contains(&c[1]) {
-                    self.cols.entry(c).or_insert(Col { want: 1, have: 0, inflight: None, keys: Vec::new() });
+                    self.cols.entry(c).or_insert_with(Col::new);
                 }
             }
         }
         let far = (r + 2) * (r + 2);
         let gone: Vec<[i32; 2]> = self.cols.keys().filter(|c| (c[0] - pc[0]).pow(2) + (c[1] - pc[1]).pow(2) > far).copied().collect();
+        self.flora_dirty = true;
         for c in gone {
             if let Some(col) = self.cols.remove(&c) {
                 for k in col.keys {
@@ -482,6 +565,112 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// Für Bilder: an einen Ort des Tals stellen und hinschauen.
+    fn place(&mut self, v: &gen::Valley) {
+        let seed = self.t.seed;
+        let ground = |x: f32, z: f32| Vec3::new(x, gen::height(seed, x, z), z);
+        let at = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
+        let (from, to) = match self.ort.as_str() {
+            "feuer" => (at(v.camp) + Vec3::new(4.5, 0.0, 3.0), at(v.camp)),
+            "kreis" => (at(v.circle) + Vec3::new(-11.0, 0.0, 9.0), at(v.circle)),
+            "ruine" => (at(v.ruin) + Vec3::new(9.5, 0.0, -7.0), at(v.ruin)),
+            "fluss" => {
+                let [dx, dz, half] = v.bridge_dir;
+                let b = at(v.bridge);
+                (b + Vec3::new(dx, 0.0, dz) * (half + 6.0) + Vec3::new(dz, 0.0, -dx) * 18.0, b)
+            }
+            "wald" => {
+                // dichtester Wald im Umkreis, Blick tiefer hinein
+                let s = at(v.spawn);
+                let mut best = (0.0f32, s);
+                for r in [40.0f32, 70.0, 100.0, 140.0] {
+                    for k in 0..24 {
+                        let a = k as f32 * 0.2618;
+                        let p = s + Vec3::new(a.cos(), 0.0, a.sin()) * r;
+                        let f = gen::forest(seed, p.x, p.z);
+                        if f > best.0 && gen::shape(seed, p.x, p.z).2 > 3.0 {
+                            best = (f, p);
+                        }
+                    }
+                }
+                let p = best.1;
+                (p, p + (p - s).normalize_or_zero() * 30.0)
+            }
+            _ => return,
+        };
+        let from = ground(from.x, from.z) + Vec3::Y * 0.2;
+        let d = to - from;
+        self.pos = from;
+        self.yaw = (-d.x).atan2(-d.z);
+        self.pitch = -0.06;
+    }
+
+    /// Pflanzen nach Entfernung in Modell × LOD sortieren und hochladen; Flusswasser sammeln.
+    /// ponytail: nur bei Bewegung ≥ 6 m oder neuen Spalten, ohne Sichtkegel (GPU verwirft Unsichtbares); bei Engpass Culling je Spalte oder per Compute
+    fn rebuild_flora(&mut self, eye: Vec3, now: f64) {
+        let moved = Vec2::new(eye.x - self.flora_at.x, eye.z - self.flora_at.z).length() > 6.0;
+        if self.buckets.is_empty() || !(moved || (self.flora_dirty && now - self.flora_t > 300.0)) {
+            return;
+        }
+        self.flora_dirty = false;
+        self.flora_at = eye;
+        self.flora_t = now;
+        for b in &mut self.buckets {
+            b.clear();
+        }
+        self.water_buf.clear();
+        let far = (self.radius * CS) as f32;
+        let q = [0.5, 0.75, 1.0, 1.3][self.tier as usize];
+        let models = &self.gfx.models;
+        let f32_at = |r: &[u8], i: usize| f32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+        for (c, col) in &self.cols {
+            let cd = Vec2::new((c[0] * CS + CS / 2) as f32 - eye.x, (c[1] * CS + CS / 2) as f32 - eye.z).length() - 23.0;
+            if cd > far {
+                continue;
+            }
+            self.water_buf.extend_from_slice(&col.water);
+            for (list, small) in [(&col.big, false), (&col.small, true)] {
+                if small && cd > SMALL_MAX * q {
+                    continue;
+                }
+                for rec in list.chunks_exact(32) {
+                    let m = u16::from_le_bytes([rec[28], rec[29]]) as usize;
+                    let Some(mi) = models.get(m) else { continue };
+                    let d = Vec2::new(f32_at(rec, 0) - eye.x, f32_at(rec, 8) - eye.z).length();
+                    let r = ranges(mi.art, far, q);
+                    let lod = if d < r[0] { 0 } else if d < r[1] { 1 } else if d < r[2] { 2 } else { continue };
+                    // Band für die Schatten-Kaskaden (nah, mittel, nur im Bild)
+                    let band = SH_BAND.iter().position(|&b| d < b).unwrap_or(2);
+                    self.buckets[(m * 3 + lod) * 3 + band].extend_from_slice(rec);
+                }
+            }
+        }
+        self.inst_buf.clear();
+        self.draws.clear();
+        for (i, b) in self.buckets.chunks_exact(3).enumerate() {
+            let n = b.iter().map(|b| b.len() as u32 / 32).collect::<Vec<_>>();
+            if n.iter().sum::<u32>() > 0 {
+                self.draws.push(PlantDraw { m: (i / 3) as u16, lod: (i % 3) as u8, start: (self.inst_buf.len() / 32) as u32, n: n[0] + n[1] + n[2], sh: [n[0], n[0] + n[1]] });
+                b.iter().for_each(|b| self.inst_buf.extend_from_slice(b));
+            }
+        }
+        self.flora_tris = [0; 3];
+        for d in &self.draws {
+            let Some(m) = models.get(d.m as usize) else { continue };
+            let t = |l: usize| (m.lods[l][1] + m.lods[l][2]) / 3;
+            let l = d.lod as usize;
+            self.flora_tris[0] += d.n * t(l);
+            if m.art != 3 {
+                self.flora_tris[1] += d.sh[0] * t(l);
+                if m.art != 2 && m.art != 5 {
+                    self.flora_tris[2] += d.sh[1] * t(2);
+                }
+            }
+        }
+        self.gfx.set_plants(&self.inst_buf, &self.draws);
+        self.gfx.set_water(&self.water_buf);
     }
 
     fn look(&self) -> Vec3 {
@@ -571,7 +760,7 @@ impl Game {
                 let p99 = d.get(((d.len() as f32) * 0.99) as usize).copied().unwrap_or(0.0);
                 let mean = |v: &Vec<f32>| v.iter().sum::<f32>() / v.len().max(1) as f32;
                 b.result = Some(format!(
-                    "Messflug {:.0} s: {:.1} fps im Mittel, 1%-Tief {:.1} fps (p99 {:.1} ms), längstes Bild {:.1} ms, Ruckler >33 ms: {}, CPU {:.2} ms, GPU {:.2} ms, Stufe {}, {}, {} Chunks, {:.0}k Vierecke im Bild",
+                    "Messflug {:.0} s: {:.1} fps im Mittel, 1%-Tief {:.1} fps (p99 {:.1} ms), längstes Bild {:.1} ms, Ruckler >33 ms: {}, CPU {:.2} ms, GPU {:.2} ms, Stufe {}, {}, {} Chunks, {:.0}k Vierecke im Bild, Pflanzen {:?}k Dreiecke (Bild, Schatten nah, fern)",
                     BENCH_S,
                     1000.0 / avg.max(0.001),
                     1000.0 / p99.max(0.001),
@@ -584,6 +773,7 @@ impl Game {
                     if self.gfx.webgpu { "WebGPU" } else { "WebGL 2" },
                     self.slot.len(),
                     self.quads as f32 / 1000.0,
+                    self.flora_tris.map(|t| t / 1000),
                 ));
             }
             return;
@@ -650,7 +840,7 @@ impl Game {
     // ---------- Zeichnen ----------
 
     fn draw(&mut self, now: f64) {
-        let t = if self.bench.is_some() { START_PHASE * DAY + 60.0 } else { START_PHASE * DAY + now / 1000.0 };
+        let t = if self.bench.is_some() { START_PHASE * DAY + 60.0 } else { self.phase * DAY + now / 1000.0 };
         let eye = self.pos + Vec3::Y * EYE;
         let dir = self.look();
         let far = (self.radius * CS) as f32 + 64.0;
@@ -662,30 +852,40 @@ impl Game {
         let e = sun.y;
         let day = smooth(-0.1, 0.22, e);
         let dusk = (-((e - 0.06) / 0.13).powi(2)).exp();
-        let zen = lin([0.02, 0.03, 0.08]).lerp(lin([0.27, 0.50, 0.92]), day).lerp(lin([0.30, 0.30, 0.58]), dusk * 0.55);
-        let hor = lin([0.07, 0.09, 0.18]).lerp(lin([0.70, 0.84, 0.97]), day).lerp(lin([1.0, 0.58, 0.32]), dusk * 0.8);
-        let amb = Vec3::new(0.032, 0.04, 0.08).lerp(Vec3::new(0.14, 0.175, 0.24), day).lerp(Vec3::new(0.14, 0.10, 0.10), dusk * 0.5);
-        let gnd = amb * Vec3::new(0.5, 0.45, 0.36);
+        // Stimmung: kalt, bedeckt, grau; Abendrot nur als fahles, schmutziges Glimmen; Nächte fast schwarz
+        let zen = lin([0.012, 0.016, 0.03]).lerp(lin([0.30, 0.35, 0.42]), day).lerp(lin([0.26, 0.24, 0.30]), dusk * 0.5);
+        let hor = lin([0.03, 0.038, 0.055]).lerp(lin([0.50, 0.54, 0.58]), day).lerp(lin([0.62, 0.44, 0.34]), dusk * 0.6);
+        let amb = Vec3::new(0.012, 0.016, 0.028).lerp(Vec3::new(0.15, 0.165, 0.19), day).lerp(Vec3::new(0.12, 0.10, 0.10), dusk * 0.4);
+        let gnd = amb * Vec3::new(0.45, 0.45, 0.42);
         let (ldir, lcol, strength) = if e > -0.04 {
-            (sun, Vec3::new(1.0, 0.42, 0.13).lerp(Vec3::new(1.0, 0.95, 0.86), smooth(0.0, 0.35, e)) * 0.9 * smooth(-0.04, 0.08, e), 1.0)
+            (sun, Vec3::new(1.0, 0.5, 0.25).lerp(Vec3::new(0.92, 0.9, 0.86), smooth(0.0, 0.35, e)) * 0.62 * smooth(-0.04, 0.08, e), 0.85)
         } else {
-            (-sun, Vec3::new(0.32, 0.42, 0.75) * 0.32 * smooth(0.04, 0.2, -e), 0.7)
+            (-sun, Vec3::new(0.3, 0.38, 0.6) * 0.18 * smooth(0.04, 0.2, -e), 0.6)
         };
 
-        // Schattenkarte: orthografisch um den Blickpunkt, auf Texel gerastet (kein Flimmern beim Gehen)
+        // Schatten-Kaskaden: orthografisch um den Blickpunkt, auf Texel gerastet (kein Flimmern beim Gehen)
         let size = if self.tier >= 2 { 2048.0 } else { 1024.0 };
-        let center = eye + Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero() * SHADOW_R * 0.4;
         let up = if ldir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
         let lview = Mat4::look_to_rh(Vec3::ZERO, -ldir, up);
-        let c = lview.transform_point3(center);
-        let texel = 2.0 * SHADOW_R / size;
-        let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel);
-        let lvp = Mat4::orthographic_rh(cx - SHADOW_R, cx + SHADOW_R, cy - SHADOW_R, cy + SHADOW_R, -c.z - 400.0, -c.z + 400.0) * lview;
+        let cascade = |r: f32| {
+            let center = eye + Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero() * r * 0.45;
+            let c = lview.transform_point3(center);
+            let texel = 2.0 * r / size;
+            let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel);
+            Mat4::orthographic_rh(cx - r, cx + r, cy - r, cy + r, -c.z - 500.0, -c.z + 500.0) * lview
+        };
+        let (lvp, lvp2) = (cascade(SHADOW_R[0]), cascade(SHADOW_R[1]));
+        // Morgennebel im Tal, tagsüber Dunst, nachts dichter
+        let morning = smooth(0.35, 0.05, e) * (a.cos() > 0.0) as u8 as f32;
+        let fog_d = 0.006 + 0.016 * morning + 0.006 * (1.0 - day);
+        let fog_base = self.valley.map_or(60.0, |v| v.spawn[1] - 12.0);
 
         let g = &mut self.env;
         g.vp = vp.to_cols_array_2d();
         g.ivp = vp.inverse().to_cols_array_2d();
         g.lvp = lvp.to_cols_array_2d();
+        g.lvp2 = lvp2.to_cols_array_2d();
+        g.fog = [fog_d, fog_base, 0.035, self.look as f32];
         g.cam = [eye.x, eye.y, eye.z, (t % 3600.0) as f32];
         g.sun = [ldir.x, ldir.y, ldir.z, strength];
         g.sun_col = [lcol.x, lcol.y, lcol.z, 1.0 + 1.2 * (1.0 - day)];
@@ -695,11 +895,20 @@ impl Game {
         g.amb = [amb.x, amb.y, amb.z, dusk];
         g.gnd = [gnd.x, gnd.y, gnd.z, 0.0];
         g.par = [0.0; 4];
+        // Lagerfeuer: flackerndes warmes Licht, der einzige Trost
+        if let Some(v) = &self.valley {
+            let tt = now as f32 / 1000.0;
+            let fl = 0.8 + 0.12 * (tt * 13.0).sin() + 0.08 * (tt * 23.7).sin() + 0.05 * (tt * 41.0).sin();
+            g.lpos[0] = [v.camp[0], v.camp[1] + 0.7, v.camp[2], 14.0];
+            g.lcol[0] = [3.2 * fl, 1.25 * fl, 0.35 * fl, 0.0];
+            g.gnd[3] = 1.0;
+        }
 
         // Sichtbare Chunks (vorn zuerst) und Schattenwerfer
-        let (pv, pl) = (planes(vp), planes(lvp));
+        let (pv, pl, pl2) = (planes(vp), planes(lvp), planes(lvp2));
         self.order.clear();
         self.sh.clear();
+        self.sh2.clear();
         for (k, &i) in &self.slot {
             let lo = Vec3::new((k[0] * CS - 1) as f32, (k[1] * CS - 1) as f32, (k[2] * CS - 1) as f32);
             let hi = lo + Vec3::splat(CS as f32 + 2.0);
@@ -708,6 +917,9 @@ impl Game {
             }
             if self.tier > 0 && in_planes(&pl, lo, hi) {
                 self.sh.push(i);
+            }
+            if self.tier > 0 && in_planes(&pl2, lo, hi) {
+                self.sh2.push(i);
             }
         }
         self.order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -724,7 +936,8 @@ impl Game {
                 self.insts.push(Inst { m: [m.row(0).to_array(), m.row(1).to_array(), m.row(2).to_array()], col });
             }
         }
-        self.quads = self.gfx.render(&mut self.env, &self.gpu, &self.vis, &self.sh, &self.insts);
+        self.rebuild_flora(eye, now);
+        self.quads = self.gfx.render(&mut self.env, &self.gpu, &self.vis, [&self.sh, &self.sh2], &self.insts);
     }
 }
 

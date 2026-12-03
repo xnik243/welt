@@ -162,13 +162,10 @@ fn fs_final(i: FO) -> @location(0) vec4<f32> {
   col = col + bloom_up(uv, dist, false) * 0.4;
   if tier > 1.5 { col = col + bloom_up(uv, dist, true) * 0.35; }
 
-  var o = present(col);
-  // Farbe: etwas lebendiger, Vignette
-  let l = luma(o);
-  let sat = max(o.r, max(o.g, o.b)) - min(o.r, min(o.g, o.b));
-  o = mix(vec3<f32>(l), o, 1.0 + 0.22 * (1.0 - sat));
+  var o = grade(present(col));
+  // Vignette
   let q = uv - 0.5;
-  o = o * (1.0 - 0.32 * dot(q, q) * 2.0);
+  o = o * (1.0 - 0.45 * dot(q, q) * 2.0);
   o = clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));
   if filt == 1u {
     // 5 Farbstufen je Kanal

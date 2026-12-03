@@ -2,7 +2,8 @@
 struct Env {
   vp: mat4x4<f32>,
   ivp: mat4x4<f32>,
-  lvp: mat4x4<f32>,      // Welt → Schattenkarte
+  lvp: mat4x4<f32>,      // Welt → Schattenkarte, nahe Kaskade (im Schatten-Durchgang: die gerade gezeichnete)
+  lvp2: mat4x4<f32>,     // Welt → Schattenkarte, ferne Kaskade
   cam: vec4<f32>,        // xyz Auge, w Zeit in s
   sun: vec4<f32>,        // xyz Richtung zum Hauptlicht (Sonne oder Mond), w Schattenstärke 0..1
   sun_col: vec4<f32>,    // rgb Lichtfarbe linear (HDR), w Belichtung
@@ -16,12 +17,17 @@ struct Env {
   scr: vec4<f32>,        // x Breite, y Höhe, z 1/Breite, w 1/Höhe (Pixel)
   wx: vec4<f32>,         // x Wetter 0 Klar, 1 Sommerregen, 2 Schneefall, 3 Kirschblüten, y Stärke 0..1
   post: vec4<f32>,       // x Filter 0 Standard, 1 Retro-Pixel, 2 Goldene Stunde, 3 Kino-Kontrast, y Brennweite in Blöcken (0 = aus)
+  fog: vec4<f32>,        // x Höhennebel-Dichte je m am Boden, y Bodenhöhe, z Abnahme je m, w Look 0 = B (Texturen), 1 = A (stilisiert)
   lpos: array<vec4<f32>, 32>, // xyz Ort, w Reichweite
   lcol: array<vec4<f32>, 32>, // rgb Farbe × Stärke, w frei
 };
 @group(0) @binding(0) var<uniform> g: Env;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_cmp: sampler_comparison;
+@group(0) @binding(3) var t_boden: texture_2d_array<f32>;  // Farbe je Material (sRGB)
+@group(0) @binding(4) var s_rep: sampler;                  // wiederholend, Mip-Stufen, anisotrop
+@group(0) @binding(5) var t_bnorm: texture_2d_array<f32>;  // Normale xy + Höhe
+@group(0) @binding(6) var t_pfl: texture_2d_array<f32>;    // Pflanzen, Steine, Holz (sRGB, a = Maske)
 
 const PI: f32 = 3.14159265;
 
@@ -57,6 +63,22 @@ fn luma(c: vec3<f32>) -> f32 {
 // Himmel in Richtung d (linear, HDR). disc = Sonnen-/Mondscheibe und Sterne mitzeichnen (nicht im Nebel).
 fn sky(d: vec3<f32>, disc: bool) -> vec3<f32> {
   if g.par.z > 0.5 { return g.hor.xyz; }
+  let c = sky_clear(d, disc);
+  // schwere Wolkendecke: im Himmel selbst Rauschen, in Spiegelungen und Nebel nur der Mittelwert
+  let up = d.y;
+  let lit = g.hor.xyz * 0.62 + g.zen.xyz * 0.25 + g.sun_col.xyz * 0.05 * max(g.sky_dir.y, 0.0);
+  if !disc { return mix(c, lit, 0.55 * smoothstep(-0.02, 0.25, up)); }
+  if up < -0.02 { return c; }
+  let q = d.xz / (up + 0.18) * 0.9 + vec2<f32>(g.cam.w * 0.006, g.cam.w * 0.0025);
+  let n = noise3(vec3<f32>(q, g.cam.w * 0.004)) * 0.55 + noise3(vec3<f32>(q * 2.7, 1.7)) * 0.3 + noise3(vec3<f32>(q * 6.3, 3.1)) * 0.15;
+  let cov = smoothstep(0.25, 0.45, n) * smoothstep(-0.02, 0.2, up);
+  let edge = smoothstep(0.62, 0.4, n) * pow(max(dot(d, g.sky_dir.xyz), 0.0), 4.0) * max(g.sky_dir.y + 0.1, 0.0);
+  let cc = lit * (0.75 + 0.35 * (1.0 - n)) + g.sun_col.xyz * edge * 0.4;
+  // Lücken nur selten: was hinter Wolken liegt (Sterne, Sonne), verschwindet fast ganz
+  return c * pow(1.0 - cov, 3.0) + cc * cov;
+}
+
+fn sky_clear(d: vec3<f32>, disc: bool) -> vec3<f32> {
   let up = clamp(d.y, -1.0, 1.0);
   var c = mix(g.hor.xyz, g.zen.xyz, pow(max(up, 0.0), 0.5));
   // unten: Dunst über fernem Land (passt zum Nebel am Rand der Sichtweite)
@@ -78,7 +100,7 @@ fn sky(d: vec3<f32>, disc: bool) -> vec3<f32> {
       let cell = floor(d * 260.0);
       let hs = h3(cell);
       let star = step(0.9978, hs) * (0.55 + 0.45 * sin(g.cam.w * 2.5 + hs * 400.0));
-      c = c + vec3<f32>(star * 3.0 * g.zen.w * smoothstep(0.0, 0.25, up));
+      c = c + vec3<f32>(star * 3.0 * g.zen.w * smoothstep(0.1, 0.35, up));
     }
     // Sternschnuppen: alle 4 s ein Zeitfenster, in gut der Hälfte davon zieht 0,6 s lang ein heller Strich
     if g.zen.w > 0.01 && up > 0.3 {
@@ -107,10 +129,29 @@ fn sky(d: vec3<f32>, disc: bool) -> vec3<f32> {
   return c;
 }
 
+// Höhennebel (Dichte fällt mit der Höhe, entlang des Blicks aufsummiert) und am Rand der Sichtweite in den Himmel
 fn fog_mix(c: vec3<f32>, wp: vec3<f32>) -> vec3<f32> {
-  let d = distance(wp, g.cam.xyz);
+  let v = wp - g.cam.xyz;
+  let d = length(v);
+  let dir = v / max(d, 0.001);
+  let k = g.fog.z;
+  let a = g.fog.x * exp(-k * (g.cam.y - g.fog.y));
+  var od = a * d;
+  if abs(v.y) > 0.05 { od = a * (1.0 - exp(-k * v.y)) / (k * v.y) * d; }
+  let fh = 1.0 - exp(-max(od, 0.0));
+  let sunf = pow(max(dot(dir, g.sun.xyz), 0.0), 6.0) * smoothstep(-0.05, 0.1, g.sky_dir.y);
+  let fc = g.hor.xyz * 0.92 + g.sun_col.xyz * sunf * 0.18;
+  var o = mix(c, fc, fh);
   let f = clamp((d - g.hor.w * 0.55) / (g.hor.w * 0.45), 0.0, 1.0);
-  return mix(c, sky(normalize(wp - g.cam.xyz), false), f * f);
+  return mix(o, sky(dir, false), f * f);
+}
+
+// Farbstimmung: kalt, entsättigt, Schatten ins Blaugrüne, Lichter neutral; etwas Kontrast (o in 0..1, Bildschirm)
+fn grade(c: vec3<f32>) -> vec3<f32> {
+  let l = luma(c);
+  var o = mix(vec3<f32>(l), c, 0.72);
+  o = o * mix(vec3<f32>(0.88, 0.95, 1.04), vec3<f32>(1.0, 0.99, 0.96), smoothstep(0.1, 0.7, l));
+  return mix(o, o * o * (3.0 - 2.0 * o), 0.25);
 }
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
@@ -134,7 +175,7 @@ fn dec(c: vec3<f32>) -> vec3<f32> {
   return c;
 }
 fn out_scene(c: vec3<f32>) -> vec3<f32> {
-  if g.par2.y > 0.5 { return present(c); }
+  if g.par2.y > 0.5 { return grade(present(c)); }
   return enc(c);
 }
 
@@ -144,20 +185,33 @@ fn world_from(uv: vec2<f32>, d: f32) -> vec3<f32> {
   return w.xyz / w.w;
 }
 
-// Schattenkarte: Hoch 4 Abgriffe, Ultra/Extrem 9 gedrehte Poisson-Abgriffe
+// Schattenkarte mit zwei Kaskaden nebeneinander (nah ~40 m, fern ~220 m); Hoch 4 Abgriffe, Ultra/Extrem 9 gedrehte Poisson-Abgriffe
 fn shadow_at(wp: vec3<f32>, n: vec3<f32>, ndl: f32) -> f32 {
   if g.par.w < 0.5 || g.sun.w < 0.01 { return 1.0; }
   let texel = g.par2.z;
-  let p4 = g.lvp * vec4<f32>(wp + n * (0.025 + 0.05 * (1.0 - ndl)), 1.0);
-  let p = p4.xyz / p4.w;
-  let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  var p4 = g.lvp * vec4<f32>(wp + n * (0.02 + 0.04 * (1.0 - ndl)), 1.0);
+  var p = p4.xyz / p4.w;
+  var uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  var cas = 0.0;
+  var spread = 1.6;
+  if min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) < 0.04 || p.z > 1.0 {
+    p4 = g.lvp2 * vec4<f32>(wp + n * (0.1 + 0.25 * (1.0 - ndl)), 1.0);
+    p = p4.xyz / p4.w;
+    uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    cas = 1.0;
+    spread = 1.0;
+  }
   if uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || p.z > 1.0 { return 1.0; }
-  let z = p.z - 0.0004;
+  let z = p.z - 0.0004 * (1.0 + cas);
+  let lo = vec2<f32>(cas * 0.5 + texel, texel);
+  let hi = vec2<f32>(cas * 0.5 + 0.5 - texel, 1.0 - texel);
+  let base = vec2<f32>(uv.x * 0.5 + cas * 0.5, uv.y);
+  let tx = vec2<f32>(texel * 0.5, texel);
   var s = 0.0;
   if g.par.w < 1.5 {
     for (var k = 0u; k < 4u; k = k + 1u) {
-      let o = vec2<f32>(f32(k & 1u) - 0.5, f32(k >> 1u) - 0.5) * texel;
-      s = s + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + o, z);
+      let o = vec2<f32>(f32(k & 1u) - 0.5, f32(k >> 1u) - 0.5) * tx;
+      s = s + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(base + o, lo, hi), z);
     }
     s = s * 0.25;
   } else {
@@ -169,14 +223,16 @@ fn shadow_at(wp: vec3<f32>, n: vec3<f32>, ndl: f32) -> f32 {
     let sn = sin(a);
     for (var k = 0u; k < 9u; k = k + 1u) {
       let q = pd[k];
-      let o = vec2<f32>(q.x * cs - q.y * sn, q.x * sn + q.y * cs) * texel * 1.6;
-      s = s + textureSampleCompareLevel(shadow_map, shadow_cmp, uv + o, z);
+      let o = vec2<f32>(q.x * cs - q.y * sn, q.x * sn + q.y * cs) * tx * spread;
+      s = s + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(base + o, lo, hi), z);
     }
     s = s / 9.0;
   }
-  // zum Rand der Karte hin weich auslaufen
-  let e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  s = mix(1.0, s, smoothstep(0.0, 0.06, e));
+  // am Rand der fernen Kaskade weich auslaufen
+  if cas > 0.5 {
+    let e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    s = mix(1.0, s, smoothstep(0.0, 0.08, e));
+  }
   return mix(1.0, s, g.sun.w);
 }
 

@@ -1,10 +1,11 @@
-// Szene: Gelände (Surface Nets, Farbe je Material, Detail aus Rauschen), Himmel, Würfel-Instanzen, Wetter, Schattenkarte.
+// Szene: Gelände (Surface Nets, Triplanar-Texturen je Material), Pflanzen, Fluss, Himmel, Würfel-Instanzen, Wetter, Schattenkarte.
 
 struct TO {
   @builtin(position) pos: vec4<f32>,
   @location(0) wp: vec3<f32>,
   @location(1) n: vec3<f32>,
-  @location(2) col: vec4<f32>, // rgb Albedo linear, a Rauheit
+  @location(2) w0: vec4<f32>, // Anteile Gras, Erde, Fels, Matsch
+  @location(3) w1: vec2<f32>, // Anteile Schnee, Waldboden
 };
 
 // Gegenstück zu welt_shared::mesh::oct
@@ -25,17 +26,16 @@ fn tpos(p0: u32, p1: u32, org: vec3<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_t(@location(0) p0: u32, @location(1) p1: u32, @location(2) m: u32, @location(3) org: vec3<f32>) -> TO {
-  // Materialien (welt_shared::vox::mat): Luft, Gras, Erde, Fels, Sand, Schnee; sRGB + Rauheit
-  var pal = array<vec4<f32>, 6>(
-    vec4<f32>(0.45, 0.33, 0.22, 0.9), vec4<f32>(0.34, 0.52, 0.20, 0.85), vec4<f32>(0.45, 0.33, 0.22, 0.9),
-    vec4<f32>(0.46, 0.45, 0.43, 0.7), vec4<f32>(0.80, 0.72, 0.52, 0.9), vec4<f32>(0.92, 0.94, 0.98, 0.45));
-  let c = pal[min(m, 5u)];
+  // Materialien (welt_shared::vox::mat): 1 Gras, 2 Erde, 3 Fels, 4 Matsch/Sand, 5 Schnee, 6 Waldboden; Luft zählt als Erde
+  var k = min(m, 6u);
+  if k == 0u { k = 2u; }
   let p = tpos(p0, p1, org);
   var o: TO;
   o.pos = g.vp * vec4<f32>(p, 1.0);
   o.wp = p;
   o.n = oct_dec(p1 >> 16u);
-  o.col = vec4<f32>(to_lin(c.rgb), c.a);
+  o.w0 = vec4<f32>(f32(k == 1u), f32(k == 2u), f32(k == 3u), f32(k == 4u));
+  o.w1 = vec2<f32>(f32(k == 5u), f32(k == 6u));
   return o;
 }
 
@@ -44,14 +44,322 @@ fn vs_t_shadow(@location(0) p0: u32, @location(1) p1: u32, @location(2) m: u32, 
   return g.lvp * vec4<f32>(tpos(p0, p1, org), 1.0);
 }
 
+// Look A: stilisierte Farben (sRGB) je Material: nasses dunkles Gras, Erde, kalter Fels, Matsch, schmutziger Schnee, Waldboden
+fn pal_a(k: u32) -> vec3<f32> {
+  var p = array<vec3<f32>, 6>(vec3<f32>(0.27, 0.31, 0.21), vec3<f32>(0.25, 0.21, 0.17), vec3<f32>(0.38, 0.39, 0.41),
+    vec3<f32>(0.29, 0.26, 0.22), vec3<f32>(0.60, 0.61, 0.63), vec3<f32>(0.21, 0.20, 0.15));
+  return p[k];
+}
+
 @fragment
 fn fs_t(i: TO) -> @location(0) vec4<f32> {
   let ng = normalize(i.n);
-  // ponytail: Farbe + zwei Rausch-Oktaven; Triplanar-Texturen (ambientCG) kommen in Phase 2
-  let d = noise3(i.wp * 0.31) * 0.6 + noise3(i.wp * 1.7) * 0.4;
-  let alb = i.col.rgb * (0.78 + 0.42 * d);
-  let c = light_surface(alb, ng, ng, i.wp, 1.0, i.col.a, 0.0, 1.0);
+  var ws = array<f32, 6>(i.w0.x, i.w0.y, i.w0.z, i.w0.w, i.w1.x, i.w1.y);
+  // Rauheit je Material: Matsch und Schnee nass glänzend
+  var rough = array<f32, 6>(0.9, 0.92, 0.75, 0.42, 0.5, 0.9);
+  // Kachelgröße in m und Stimmung je Material (Tönung, Sättigung)
+  var tile = array<f32, 6>(2.5, 3.0, 7.0, 3.0, 4.0, 3.0);
+  var tint = array<vec4<f32>, 6>(vec4<f32>(0.72, 0.8, 0.66, 0.5), vec4<f32>(0.46, 0.43, 0.4, 0.75), vec4<f32>(0.82, 0.86, 0.9, 0.7),
+    vec4<f32>(0.72, 0.7, 0.66, 0.8), vec4<f32>(1.25, 1.28, 1.33, 0.6), vec4<f32>(0.7, 0.7, 0.62, 0.65));
+  let macro_v = 0.8 + 0.28 * noise3(i.wp * 0.045) + 0.12 * noise3(i.wp * 0.21);
+  var alb = vec3<f32>(0.0);
+  var nn = vec3<f32>(0.0);
+  var r = 0.0;
+  var wsum = 0.0;
+  if g.fog.w > 0.5 {
+    // Look A: Farbe + Rauschen, flache Normale
+    for (var k = 0u; k < 6u; k = k + 1u) {
+      alb = alb + to_lin(pal_a(k)) * ws[k];
+      r = r + rough[k] * ws[k];
+    }
+    let d = noise3(i.wp * 0.31) * 0.6 + noise3(i.wp * 1.7) * 0.4;
+    alb = alb * (0.8 + 0.35 * d) * macro_v;
+    nn = ng;
+  } else {
+    // Look B: Triplanar je beteiligtem Material, nach Höhe gemischt (Steine ragen aus dem Gras), Normalen „whiteout“
+    var bw = pow(abs(ng), vec3<f32>(4.0));
+    bw = bw / (bw.x + bw.y + bw.z);
+    let dx = dpdx(i.wp);
+    let dy = dpdy(i.wp);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+      if ws[k] < 0.01 { continue; }
+      let sc = 1.0 / tile[k];
+      var c = vec3<f32>(0.0);
+      var h = 0.0;
+      var n = vec3<f32>(0.0);
+      if bw.x > 0.02 {
+        let a = textureSampleGrad(t_boden, s_rep, i.wp.zy * sc, k, dx.zy * sc, dy.zy * sc);
+        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.zy * sc, k, dx.zy * sc, dy.zy * sc);
+        let t = vec3<f32>(b.xy * 2.0 - 1.0, 1.0);
+        c = c + a.rgb * bw.x; h = h + b.z * bw.x;
+        n = n + vec3<f32>(abs(t.z) * ng.x, t.y + ng.y, t.x + ng.z) * bw.x;
+      }
+      if bw.y > 0.02 {
+        let a = textureSampleGrad(t_boden, s_rep, i.wp.xz * sc, k, dx.xz * sc, dy.xz * sc);
+        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.xz * sc, k, dx.xz * sc, dy.xz * sc);
+        let t = vec3<f32>(b.xy * 2.0 - 1.0, 1.0);
+        c = c + a.rgb * bw.y; h = h + b.z * bw.y;
+        n = n + vec3<f32>(t.x + ng.x, abs(t.z) * ng.y, t.y + ng.z) * bw.y;
+      }
+      if bw.z > 0.02 {
+        let a = textureSampleGrad(t_boden, s_rep, i.wp.xy * sc, k, dx.xy * sc, dy.xy * sc);
+        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.xy * sc, k, dx.xy * sc, dy.xy * sc);
+        let t = vec3<f32>(b.xy * 2.0 - 1.0, 1.0);
+        c = c + a.rgb * bw.z; h = h + b.z * bw.z;
+        n = n + vec3<f32>(t.x + ng.x, t.y + ng.y, abs(t.z) * ng.z) * bw.z;
+      }
+      let tn = tint[k];
+      c = mix(vec3<f32>(luma(c)), c, tn.w) * tn.rgb;
+      let w = ws[k] * pow(0.08 + h, 3.0);
+      alb = alb + c * w;
+      nn = nn + n * w;
+      r = r + rough[k] * w;
+      wsum = wsum + w;
+    }
+    alb = alb / max(wsum, 1e-4) * macro_v;
+    r = r / max(wsum, 1e-4);
+    nn = normalize(nn + ng * 0.0001);
+  }
+  let c = light_surface(alb, nn, ng, i.wp, 1.0, r, 0.0, 1.0);
   return vec4<f32>(out_scene(fog_mix(c, i.wp)), 1.0);
+}
+
+// ---------- Pflanzen, Steine, Quader (Modelle aus web/assets/modelle.bin, Instanzen aus welt_shared::flora) ----------
+
+struct PO {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) wp: vec3<f32>,
+  @location(1) n: vec3<f32>,
+  @location(2) uv: vec2<f32>,
+  @location(3) col: vec4<f32>, // rgb Farbe × Tönung, a Verdeckung
+  @location(4) @interpolate(flat) layer: u32, // Lage | 2 << 8 = Fels aus den Bodentexturen
+};
+
+fn yrot(p: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3<f32>(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
+}
+
+// Wind: großräumige Böen wandern übers Land, dazu Schwingen; k = Biegsamkeit (oben 1, Fuß 0)
+fn wind(base: vec3<f32>, lp: vec3<f32>, k: f32, leaf: bool) -> vec3<f32> {
+  let t = g.cam.w;
+  let gust = noise3(vec3<f32>(base.x * 0.012 + t * 0.23, t * 0.04, base.z * 0.012 + t * 0.15));
+  let sway = sin(t * 1.6 + base.x * 0.37 + base.z * 0.21) * 0.4 + 0.6;
+  var o = vec3<f32>(0.8, 0.0, 0.55) * k * (0.15 + gust * gust * 1.6) * sway * (0.08 + 0.045 * lp.y);
+  if leaf { o = o + vec3<f32>(sin(t * 7.0 + dot(lp, vec3<f32>(3.1, 1.7, 2.3))), 0.0, cos(t * 6.3 + dot(lp, vec3<f32>(1.3, 2.9, 0.7)))) * 0.03 * k * (0.3 + gust); }
+  return o;
+}
+
+struct PIn {
+  @location(0) p: vec3<f32>,
+  @location(1) n: vec4<f32>,
+  @location(2) uv: vec2<f32>,
+  @location(3) col: vec4<f32>,
+  @location(4) x: vec4<u32>,   // Lage, maskiert, Wind 0..255, Quader
+  @location(5) ip: vec4<f32>,  // Fußpunkt, Drehung
+  @location(6) isc: vec3<f32>, // Größe
+  @location(7) im: u32,        // Modell | Tönung << 16
+};
+
+fn plant_world(v: PIn) -> vec3<f32> {
+  let lp = v.p * v.isc;
+  var w = v.ip.xyz + yrot(lp, v.ip.w);
+  let k = f32(v.x.z) / 255.0;
+  if k > 0.0 { w = w + wind(v.ip.xyz, lp, k, v.x.y == 1u); }
+  return w;
+}
+
+@vertex
+fn vsp(v: PIn) -> PO {
+  var o: PO;
+  let w = plant_world(v);
+  o.pos = g.vp * vec4<f32>(w, 1.0);
+  o.wp = w;
+  o.n = yrot(v.n.xyz / v.isc, v.ip.w);
+  o.layer = v.x.x | (v.x.w << 8u);
+  if v.x.w >= 1u {
+    // Quader: Textur nach Weltmaß (2 m je Kachel) auf der passenden Fläche
+    let lp = v.p * v.isc;
+    let an = abs(v.n.xyz);
+    var uv = lp.xy;
+    if an.x > 0.5 { uv = lp.zy; } else if an.y > 0.5 { uv = lp.xz; }
+    o.uv = uv * select(0.5, 0.3, v.x.w == 2u) + v.ip.xz * 0.37;
+  } else {
+    o.uv = v.uv;
+  }
+  // Tönung: Laub mal welk-bräunlich, mal dunkler; Verdeckung unten am Stamm und in Grasbüscheln
+  let tn = f32((v.im >> 16u) & 255u) / 255.0;
+  var c = v.col.rgb;
+  if v.x.y == 1u || v.x.z > 0u { c = mix(c, c * vec3<f32>(1.25, 0.95, 0.55), tn * tn * 0.8) * (0.8 + 0.3 * tn); }
+  let k = f32(v.x.z) / 255.0;
+  o.col = vec4<f32>(c, select(1.0, 0.45 + 0.55 * sqrt(k), v.x.z > 0u));
+  return o;
+}
+
+fn plant_shade(i: PO, a: vec4<f32>, front: bool, leaf: bool) -> vec4<f32> {
+  var alb = a.rgb * i.col.rgb;
+  // MegaKit ist bunt: kräftig entsättigen und abkühlen
+  alb = mix(vec3<f32>(luma(alb)), alb, 0.55) * vec3<f32>(0.85, 0.9, 0.92);
+  var n = normalize(i.n);
+  if !front { n = -n; }
+  var c: vec3<f32>;
+  if leaf {
+    // Blätter: weiche Normale nach oben, etwas Licht scheint durch
+    n = normalize(n + vec3<f32>(0.0, 0.7, 0.0));
+    c = light_surface(alb, n, n, i.wp, i.col.a, 0.85, 0.0, 1.0);
+    c = c + alb * g.sun_col.xyz * max(dot(-normalize(i.n), g.sun.xyz), 0.0) * 0.25 * shadow_at(i.wp, g.sun.xyz, 0.5);
+  } else {
+    c = light_surface(alb, n, n, i.wp, i.col.a, 0.8, 0.0, 1.0);
+  }
+  return vec4<f32>(out_scene(fog_mix(c, i.wp)), 1.0);
+}
+
+@fragment
+fn fsp(i: PO, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+  let a = textureSample(t_pfl, s_rep, i.uv, i.layer & 255u);
+  let r = textureSample(t_boden, s_rep, i.uv, 2u);
+  return plant_shade(i, select(a, r * vec4<f32>(0.9, 0.92, 0.95, 1.0), (i.layer >> 8u) == 2u), ff, false);
+}
+
+// Maske mit Mip-Ausgleich: ferne Blätter werden sonst durchsichtig
+fn leaf_alpha(uv: vec2<f32>, layer: u32) -> vec4<f32> {
+  let a = textureSample(t_pfl, s_rep, uv, layer);
+  let sz = vec2<f32>(textureDimensions(t_pfl));
+  let ddx = dpdx(uv * sz);
+  let ddy = dpdy(uv * sz);
+  let mip = max(0.0, 0.5 * log2(max(dot(ddx, ddx), dot(ddy, ddy))));
+  return vec4<f32>(a.rgb, a.a * (1.0 + mip * 0.25));
+}
+
+@fragment
+fn fsp_leaf(i: PO, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+  let a = leaf_alpha(i.uv, i.layer & 255u);
+  if a.a < 0.5 { discard; }
+  return plant_shade(i, a, ff, true);
+}
+
+struct PSO {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) @interpolate(flat) layer: u32,
+};
+
+@vertex
+fn vsp_shadow(v: PIn) -> PSO {
+  var o: PSO;
+  o.pos = g.lvp * vec4<f32>(plant_world(v), 1.0);
+  o.uv = v.uv;
+  o.layer = v.x.x & 255u;
+  return o;
+}
+
+@fragment
+fn fsp_shadow(i: PSO) {
+  if leaf_alpha(i.uv, i.layer).a < 0.5 { discard; }
+}
+
+// ---------- Lagerfeuer: Flammenzungen und Funken als Billboards am ersten Punktlicht, additiv ----------
+
+struct FiO {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) @interpolate(flat) k: f32,
+};
+
+@vertex
+fn vs_fire(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FiO {
+  var corner = array<vec2<f32>, 6>(vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+  let q = corner[vi];
+  let c = g.lpos[0].xyz - vec3<f32>(0.0, 0.62, 0.0);
+  let fi = f32(ii);
+  let t = g.cam.w;
+  var center: vec3<f32>;
+  var size: vec2<f32>;
+  if ii < 6u {
+    let a = fi * 2.4;
+    center = c + vec3<f32>(cos(a), 0.0, sin(a)) * 0.13 * f32(ii > 0u);
+    size = vec2<f32>(0.3 - 0.03 * f32(ii > 0u), (0.75 + 0.2 * sin(t * 3.1 + fi * 1.3)) * select(0.8, 1.25, ii == 0u));
+  } else {
+    let life = fract(t * 0.5 + fi * 0.137);
+    let a = fi * 1.7 + t * 0.4;
+    center = c + vec3<f32>(cos(a) * 0.25 * life + sin(t * 1.3 + fi) * 0.15 * life, 0.25 + life * 2.6, sin(a) * 0.25 * life);
+    size = vec2<f32>(0.022, 0.044) * (1.0 - life);
+  }
+  let toc = normalize(g.cam.xyz - center);
+  let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), toc));
+  let wp = center + right * q.x * size.x + vec3<f32>(0.0, q.y * size.y, 0.0);
+  var o: FiO;
+  o.pos = g.vp * vec4<f32>(wp, 1.0);
+  o.uv = q;
+  o.k = fi;
+  return o;
+}
+
+@fragment
+fn fs_fire(i: FiO) -> @location(0) vec4<f32> {
+  let t = g.cam.w;
+  var e = vec3<f32>(0.0);
+  if i.k >= 6.0 {
+    let d = length(vec2<f32>(i.uv.x, i.uv.y * 2.0 - 1.0));
+    e = vec3<f32>(5.0, 1.8, 0.35) * smoothstep(1.0, 0.2, d);
+  } else {
+    let y = i.uv.y;
+    let n = noise3(vec3<f32>(i.uv.x * 2.0, y * 2.5 - t * 2.8, i.k * 3.7 + t * 0.3)) - 0.5;
+    let x = abs(i.uv.x + n * 0.9 * y);
+    let w = 0.85 * pow(1.0 - y, 0.7) * (0.75 + 0.25 * sin(y * 7.0 - t * 9.0 + i.k));
+    let inside = smoothstep(w, w * 0.35, x);
+    let hot = inside * pow(1.0 - y, 1.3);
+    e = mix(vec3<f32>(1.0, 0.22, 0.03), vec3<f32>(1.0, 0.72, 0.32), hot) * hot * 7.0;
+  }
+  return vec4<f32>(out_scene(e), 1.0);
+}
+
+// ---------- Flusswasser (Vierecke aus welt_shared::mesh::water) ----------
+
+struct WaO {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) wp: vec3<f32>,
+  @location(1) d: vec3<f32>, // Tiefe, Fließrichtung xz
+};
+
+@vertex
+fn vsw(@location(0) p: vec3<f32>, @location(1) d: vec3<f32>) -> WaO {
+  var o: WaO;
+  o.pos = g.vp * vec4<f32>(p, 1.0);
+  o.wp = p;
+  o.d = d;
+  return o;
+}
+
+fn ripples(q: vec2<f32>, f: vec2<f32>, t: f32) -> f32 {
+  return noise3(vec3<f32>(q * 0.45 - f * t * 0.9, t * 0.05)) * 0.6 + noise3(vec3<f32>(q * 1.3 - f * t * 1.7 + vec2<f32>(3.1, 1.7), t * 0.11)) * 0.4;
+}
+
+@fragment
+fn fsw(i: WaO) -> @location(0) vec4<f32> {
+  let t = g.cam.w;
+  let fl = i.d.yz;
+  let sp = clamp(length(fl) * 40.0, 0.3, 2.0);
+  let f = normalize(fl + vec2<f32>(0.00001, 0.0)) * sp;
+  let e = 0.2;
+  let h0 = ripples(i.wp.xz, f, t);
+  let hx = ripples(i.wp.xz + vec2<f32>(e, 0.0), f, t);
+  let hz = ripples(i.wp.xz + vec2<f32>(0.0, e), f, t);
+  let n = normalize(vec3<f32>(-(hx - h0) / e * 0.35, 1.0, -(hz - h0) / e * 0.35));
+  let v = normalize(g.cam.xyz - i.wp);
+  let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  let depth = i.d.x;
+  // trübes, kaltes Wasser: dunkler Körper, Himmel spiegelt sich, Gischt an flachen Stellen
+  let lit = g.amb.xyz + g.sun_col.xyz * max(g.sun.y, 0.0) * 0.5;
+  var c = mix(vec3<f32>(0.045, 0.05, 0.045), vec3<f32>(0.012, 0.022, 0.026), smoothstep(0.2, 1.6, depth)) * lit * 3.0;
+  c = mix(c, sky(reflect(-v, n), false), fres);
+  let hv = normalize(g.sun.xyz + v);
+  c = c + g.sun_col.xyz * pow(max(dot(n, hv), 0.0), 220.0) * 2.5 * shadow_at(i.wp, vec3<f32>(0.0, 1.0, 0.0), 1.0) * step(0.0, g.sun.y);
+  let foam = smoothstep(0.45, 0.05, depth) * smoothstep(0.55, 0.75, h0 + 0.2 * sp);
+  c = mix(c, lit * 0.55, foam);
+  let a = clamp(0.6 + depth * 0.3 + fres * 0.3, 0.0, 0.96) * smoothstep(0.0, 0.12, depth);
+  return vec4<f32>(out_scene(fog_mix(c, i.wp)), a);
 }
 
 @fragment

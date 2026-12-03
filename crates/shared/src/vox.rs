@@ -25,6 +25,8 @@ pub mod mat {
     pub const ROCK: u8 = 3;
     pub const SAND: u8 = 4;
     pub const SNOW: u8 = 5;
+    /// Waldboden (Erde, Laub, Moos)
+    pub const MOSS: u8 = 6;
 }
 
 #[inline]

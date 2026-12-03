@@ -1,4 +1,5 @@
-// Hauptthread: startet Spiel (wasm), Worker und Verbindung, leitet Eingaben weiter. ?stufe=0..3, ?messflug
+// Hauptthread: startet Spiel (wasm), Worker und Verbindung, lädt Modelle/Texturen, leitet Eingaben weiter.
+// ?stufe=0..3, ?messflug, ?look=a (stilisiert statt Texturen), ?zeit=0..1 (Tagesphase), ?ort=feuer|fluss|wald|ruine|kreis
 import init, { start } from './pkg/welt_client.js?v=__V__';
 
 const canvas = document.getElementById('c');
@@ -18,11 +19,35 @@ const size = () => {
 await init();
 let g;
 try {
-  g = await start(canvas, tier, messflug);
+  const zeit = q.has('zeit') ? parseFloat(q.get('zeit')) : -1;
+  g = await start(canvas, tier, messflug, q.get('look') === 'a' ? 1 : 0, zeit, q.get('ort') ?? '');
 } catch (e) {
   text.textContent = 'Grafik nicht verfügbar: ' + e;
   throw e;
 }
+
+// Modelle und Texturen im Hintergrund: Streifen-Bilder einmal dekodieren, je Lage und Mip-Stufe verkleinert hochladen
+const opts = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+async function lagen(url, kind, first, n, total, size) {
+  const img = await createImageBitmap(await (await fetch(url)).blob(), opts);
+  for (let l = 0; l < n; l++) {
+    for (let m = 0, s = size; s >= 1; m++, s >>= 1) {
+      const b = await createImageBitmap(img, 0, l * size, size, size, { ...opts, resizeWidth: s, resizeHeight: s, resizeQuality: 'high' });
+      g.tex(kind, total, size, first + l, m, b);
+      b.close();
+    }
+  }
+  img.close();
+}
+if (q.get('ohne') !== 'pflanzen') (async () => {
+  const [layers, nJpg, size] = g.models(new Uint8Array(await (await fetch('assets/modelle.bin?v=__V__')).arrayBuffer()));
+  await Promise.all([
+    lagen('assets/boden_farbe.jpg?v=__V__', 0, 0, 6, 6, 1024),
+    lagen('assets/boden_norm.jpg?v=__V__', 1, 0, 6, 6, 1024),
+    lagen('assets/pflanzen_a.jpg?v=__V__', 2, 0, nJpg, layers, size),
+    lagen('assets/pflanzen_b.png?v=__V__', 2, nJpg, layers - nJpg, layers, size),
+  ]);
+})().catch((e) => console.error('Assets:', e));
 
 // Worker: Meshing abseits des Hauptthreads; jeder meldet sich mit 'bereit'
 // (gleich den nächsten Auftrag geben, nicht aufs nächste Bild warten)

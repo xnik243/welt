@@ -45,25 +45,6 @@ fn center(k: Key) -> [f32; 3] {
     [(k[0] * CS + CS / 2) as f32, (k[1] * CS + CS / 2) as f32, (k[2] * CS + CS / 2) as f32]
 }
 
-/// Startort: flache Wiese im inneren Kartendrittel, von der aus möglichst hohe Berge in 350–700 m zu sehen sind.
-fn find_spawn(seed: u32) -> [f32; 3] {
-    let c = (WX * CS / 2) as f32;
-    let mut best = (f32::MAX, [c, 0.0, c]);
-    for i in -16..=16 {
-        for j in -16..=16 {
-            let (x, z) = (c + i as f32 * 64.0, c + j as f32 * 64.0);
-            let h = gen::height(seed, x, z);
-            let slope = (gen::height(seed, x + 2.0, z) - h).abs() + (gen::height(seed, x, z + 2.0) - h).abs();
-            let view = (0..16).map(|a| (a as f32 * 0.3927, 350.0 + (a % 2) as f32 * 350.0)).map(|(w, r)| gen::height(seed, x + r * w.cos(), z + r * w.sin())).fold(h, f32::max) - h;
-            let score = slope * 20.0 + (h - 60.0).abs() * 0.3 + ((i * i + j * j) as f32).sqrt() * 0.5 - view.min(150.0) * 0.5;
-            if score < best.0 {
-                best = (score, [x + 0.5, h + 1.0, z + 0.5]);
-            }
-        }
-    }
-    best.1
-}
-
 impl Game {
     pub fn open(path: &str) -> rusqlite::Result<Game> {
         let db = Connection::open(path)?;
@@ -91,7 +72,7 @@ impl Game {
                 }
             }
         }
-        Ok(Game { db, seed, spawn: find_spawn(seed), mods, dirty: HashSet::new(), players: HashMap::new(), next: 0 })
+        Ok(Game { db, seed, spawn: gen::Valley::new(seed).spawn, mods, dirty: HashSet::new(), players: HashMap::new(), next: 0 })
     }
 
     /// Neuer Spieler; None, wenn die Welt voll ist.

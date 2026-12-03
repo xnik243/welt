@@ -1,0 +1,12 @@
+[package]
+name = "welt-pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# Werkzeug: baut web/assets aus assets-roh (MegaKit glTF, ambientCG). Aufruf: cargo run -p welt-pack --release
+[dependencies]
+welt-shared = { path = "../shared" }
+gltf = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+meshopt = "0.4"

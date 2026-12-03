@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/shared", "crates/server", "crates/client", "crates/worker"]
+members = ["crates/shared", "crates/server", "crates/client", "crates/worker", "crates/pack"]
 default-members = ["crates/shared", "crates/server"]
 
 [workspace.package]

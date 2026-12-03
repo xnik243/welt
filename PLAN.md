@@ -34,7 +34,7 @@ Richtung Valheim/Enshrouded, läuft im Browser (WebGPU), gebaut in Rust auf der 
 
 ## 2. Look
 
-**Richtung: stilisierter Realismus wie Valheim.** Einfache Formen, aber starkes Licht, Nebel, Wind und eine Farbstimmung je Tageszeit und Biom. Weder fotorealistisch noch Block-Look.
+**Richtung: stilisierter Realismus wie Valheim, Stimmung kalt, düster, unangenehm** (User 03.12.2026: kein Hellgrün-Fröhlich; Winter matschig, schmutzig, bedrohlich statt Postkarte). Entsättigte kühle Farben, nasses dunkles Gras, schwerer Nebel, grauer Himmel; Wärme nur vom Feuer. Einfache Formen, aber starkes Licht, Nebel, Wind. Weder fotorealistisch noch Block-Look.
 
 | Element | Quelle | Lizenz |
 |---|---|---|

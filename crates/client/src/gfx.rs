@@ -19,7 +19,8 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub struct Env {
     pub vp: [[f32; 4]; 4],
     pub ivp: [[f32; 4]; 4],
-    pub lvp: [[f32; 4]; 4],          // Welt → Schattenkarte
+    pub lvp: [[f32; 4]; 4],          // Welt → Schattenkarte, nahe Kaskade (im Schatten-Durchgang: die gerade gezeichnete)
+    pub lvp2: [[f32; 4]; 4],         // Welt → Schattenkarte, ferne Kaskade
     pub cam: [f32; 4],               // xyz Auge, w Zeit
     pub sun: [f32; 4],               // xyz zum Hauptlicht, w Schattenstärke
     pub sun_col: [f32; 4],           // rgb Lichtfarbe, w Belichtung
@@ -33,12 +34,13 @@ pub struct Env {
     pub scr: [f32; 4],               // x Breite, y Höhe, z 1/Breite, w 1/Höhe (setzt Gfx)
     pub wx: [f32; 4],                // x Wetter 0 Klar, 1 Regen, 2 Schnee, 3 Kirschblüten, y Stärke 0..1
     pub post: [f32; 4],              // x Filter 0 Standard, 1 Retro-Pixel, 2 Goldene Stunde, 3 Kino-Kontrast, y Brennweite in Blöcken (0 = aus)
+    pub fog: [f32; 4],               // x Höhennebel-Dichte je m am Boden, y Bodenhöhe, z Abnahme je m, w Look 0 = B (Texturen), 1 = A (stilisiert)
     pub lpos: [[f32; 4]; MAX_LIGHTS], // xyz Ort, w Reichweite
     pub lcol: [[f32; 4]; MAX_LIGHTS], // rgb Farbe × Stärke
 }
 
-// Belegung muss zu `struct Env` in shaders/common.wgsl passen: 3 Matrizen + 13 Vektoren + 2 × 32 Lichter
-const _: () = assert!(std::mem::size_of::<Env>() == 3 * 64 + 13 * 16 + 2 * MAX_LIGHTS * 16);
+// Belegung muss zu `struct Env` in shaders/common.wgsl passen: 4 Matrizen + 14 Vektoren + 2 × 32 Lichter
+const _: () = assert!(std::mem::size_of::<Env>() == 4 * 64 + 14 * 16 + 2 * MAX_LIGHTS * 16);
 
 /// Wetter-Partikel: Instanzen je Bild, ohne Vertex-Puffer (alles aus Indizes im Shader).
 pub const WX_PARTICLES: u32 = 2048;
@@ -76,6 +78,7 @@ const FINAL: &str = include_str!("shaders/final.wgsl");
 /// Offscreen-Ziele einer Stufe und Größe samt Bindungen.
 struct PostProcessTargets {
     key: (u32, u32, u8),
+    /// Schattenkarte: zwei Kaskaden nebeneinander (je shadow_size²)
     shadow_size: u32,
     shadow: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -88,6 +91,8 @@ struct PostProcessTargets {
     bind_b1: wgpu::BindGroup,
     bind_b2: wgpu::BindGroup,
     bind_post: wgpu::BindGroup,
+    /// Schatten-Durchgang je Kaskade: Env (bzw. Kopie mit lvp = ferne Kaskade) + Pflanzentextur
+    bind_sh: [wgpu::BindGroup; 2],
 }
 
 struct Pipes {
@@ -95,6 +100,35 @@ struct Pipes {
     solid: wgpu::RenderPipeline,
     inst: wgpu::RenderPipeline,
     wx: wgpu::RenderPipeline,
+    plant: wgpu::RenderPipeline,
+    leaf: wgpu::RenderPipeline,
+    water: wgpu::RenderPipeline,
+    fire: wgpu::RenderPipeline,
+}
+
+/// Ein Modell aus modelle.bin: Art und je LOD (erster Index, deckende, maskierte Indizes).
+pub struct ModelInfo {
+    pub art: u32,
+    pub lods: [[u32; 3]; 3],
+}
+
+/// Ein Zeichenaufruf für Pflanzen: Modell, LOD und Bereich im Instanzpuffer.
+#[derive(Clone, Copy)]
+pub struct PlantDraw {
+    pub m: u16,
+    pub lod: u8,
+    pub start: u32,
+    pub n: u32,
+    /// Anzahl der ersten Instanzen, die je Schatten-Kaskade Schatten werfen (nach Abstand sortiert).
+    pub sh: [u32; 2],
+}
+
+struct Plants {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    inst: Option<wgpu::Buffer>,
+    inst_cap: u64,
+    draws: Vec<PlantDraw>,
 }
 
 pub struct Gfx {
@@ -106,6 +140,20 @@ pub struct Gfx {
     hdr: Pipes,
     sh_solid: wgpu::RenderPipeline,
     sh_inst: wgpu::RenderPipeline,
+    sh_plant: wgpu::RenderPipeline,
+    sh_leaf: wgpu::RenderPipeline,
+    bgl_sh: wgpu::BindGroupLayout,
+    env_sh: wgpu::Buffer,
+    bind_env1: wgpu::BindGroup,
+    samp_rep: wgpu::Sampler,
+    /// Textur-Arrays: Boden-Farbe, Boden-Normale + Höhe, Pflanzen (entstehen beim ersten Bild aus JS)
+    arr: [Option<(wgpu::Texture, wgpu::TextureView)>; 3],
+    dummy_arr: wgpu::TextureView,
+    plants: Option<Plants>,
+    pub models: Vec<ModelInfo>,
+    water: Option<wgpu::Buffer>,
+    water_cap: u64,
+    water_quads: u32,
     p_down: wgpu::RenderPipeline,
     p_bright: wgpu::RenderPipeline,
     p_blur: wgpu::RenderPipeline,
@@ -121,8 +169,6 @@ pub struct Gfx {
     idx: wgpu::Buffer,
     cube: wgpu::Buffer,
     inst: wgpu::Buffer,
-    samp_pack: wgpu::Sampler,
-    pack: wgpu::TextureView, // Platz für Gelände-Texturen (Phase 2), bis dahin 1×1 weiß
     hdr_fmt: wgpu::TextureFormat,
     hdr8: bool,
     tier: u8,
@@ -141,6 +187,13 @@ const QUAD_BYTES: u64 = 48;
 const ORG_BYTES: u64 = 12;
 const CUBE_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
 const INST_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Unorm8x4];
+/// Modell-Eckpunkt (crates/pack): Ort, Normale, UV, Farbe, (Lage, maskiert, Wind, Quader)
+const PLANT_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Float32x2, 3 => Unorm8x4, 4 => Uint8x4];
+/// Pflanzen-Instanz (welt_shared::flora::encode): Ort + Drehung, Größe, Modell | Tönung << 16
+const PINST_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x3, 7 => Uint32];
+const WATER_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+const PLANT_BYTES: u64 = 32;
+const WATER_QUAD_BYTES: u64 = 96;
 
 fn tex(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat) -> wgpu::TextureView {
     device
@@ -158,33 +211,29 @@ fn tex(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat) -> wg
 }
 
 fn bgl(device: &wgpu::Device, entries: &[(wgpu::ShaderStages, wgpu::BindingType)]) -> wgpu::BindGroupLayout {
-    let e: Vec<wgpu::BindGroupLayoutEntry> = entries.iter().enumerate().map(|(i, &(visibility, ty))| wgpu::BindGroupLayoutEntry { binding: i as u32, visibility, ty, count: None }).collect();
+    let e: Vec<(u32, wgpu::ShaderStages, wgpu::BindingType)> = entries.iter().enumerate().map(|(i, &(v, t))| (i as u32, v, t)).collect();
+    bgl_at(device, &e)
+}
+
+fn bgl_at(device: &wgpu::Device, entries: &[(u32, wgpu::ShaderStages, wgpu::BindingType)]) -> wgpu::BindGroupLayout {
+    let e: Vec<wgpu::BindGroupLayoutEntry> = entries.iter().map(|&(binding, visibility, ty)| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None }).collect();
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &e })
 }
 
 fn bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, res: &[wgpu::BindingResource]) -> wgpu::BindGroup {
-    let e: Vec<wgpu::BindGroupEntry> = res.iter().enumerate().map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() }).collect();
-    device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &e })
+    let e: Vec<(u32, wgpu::BindingResource)> = res.iter().enumerate().map(|(i, r)| (i as u32, r.clone())).collect();
+    bind_at(device, layout, &e)
 }
 
-/// RGBA8-Textur (Farben im sRGB-Raum wie die Blockfarben) mit Inhalt.
-fn rgba_tex(device: &wgpu::Device, queue: &wgpu::Queue, rgba: &[u8], w: u32, h: u32) -> wgpu::TextureView {
-    let desc = wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    };
-    device.create_texture_with_data(queue, &desc, wgpu::util::TextureDataOrder::LayerMajor, rgba).create_view(&Default::default())
+fn bind_at(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, res: &[(u32, wgpu::BindingResource)]) -> wgpu::BindGroup {
+    let e: Vec<wgpu::BindGroupEntry> = res.iter().map(|(i, r)| wgpu::BindGroupEntry { binding: *i, resource: r.clone() }).collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &e })
 }
 
 const fn tex_float(filterable: bool) -> wgpu::BindingType {
     wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }
 }
+const TEX_ARR: wgpu::BindingType = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false };
 
 impl Gfx {
     #[cfg_attr(not(target_arch = "wasm32"), allow(unreachable_code, unused_variables))]
@@ -229,19 +278,27 @@ impl Gfx {
             (vf, uni),
             (fr, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
             (fr, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
-            (fr, tex_float(true)), // Texturpaket
-            (fr, lin),
+            (fr, TEX_ARR), // 3 Boden-Farbe
+            (fr, lin),     // 4 wiederholend, Mip-Stufen, anisotrop
+            (fr, TEX_ARR), // 5 Boden-Normale + Höhe
+            (fr, TEX_ARR), // 6 Pflanzen
         ]);
+        let bgl_sh = bgl_at(&device, &[(0, vf, uni), (4, fr, lin), (6, fr, TEX_ARR)]);
         let bgl_two = bgl(&device, &[(fr, tex_float(true)), (fr, tex_float(true)), (fr, lin)]);
         let bgl_post = bgl(&device, &[(fr, tex_float(true)), (fr, tex_float(true)), (fr, tex_float(false)), (fr, tex_float(true)), (fr, tex_float(true)), (fr, tex_float(true)), (fr, lin)]);
         let bind_env = bind(&device, &bgl_env, &[env.as_entire_binding()]);
         let layout = |l: &[&wgpu::BindGroupLayout]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: l, push_constant_ranges: &[] });
-        let (l_env, l_main, l_two, l_post) = (layout(&[&bgl_env]), layout(&[&bgl_main]), layout(&[&bgl_main, &bgl_two]), layout(&[&bgl_main, &bgl_post]));
+        let (l_env, l_main, l_two, l_post, l_sh) = (layout(&[&bgl_env]), layout(&[&bgl_main]), layout(&[&bgl_main, &bgl_two]), layout(&[&bgl_main, &bgl_post]), layout(&[&bgl_sh]));
 
         let terrain = [
             wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &TERRAIN_ATTRS },
             wgpu::VertexBufferLayout { array_stride: ORG_BYTES, step_mode: wgpu::VertexStepMode::Instance, attributes: &ORG_ATTRS },
         ];
+        let plants = [
+            wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &PLANT_ATTRS },
+            wgpu::VertexBufferLayout { array_stride: PLANT_BYTES, step_mode: wgpu::VertexStepMode::Instance, attributes: &PINST_ATTRS },
+        ];
+        let water = [wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &WATER_ATTRS }];
         let boxes = [
             wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &CUBE_ATTRS },
             wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Inst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &INST_ATTRS },
@@ -266,12 +323,17 @@ impl Gfx {
         let back = Some(wgpu::Face::Back);
         let rep = Some(wgpu::BlendState::REPLACE);
         let less = wgpu::CompareFunction::Less;
+        let add = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::OVER };
         let scene_pipes = |fmt: wgpu::TextureFormat| Pipes {
             sky: pipe(&m_scene, &l_main, "vss", "fss", &[], Some(fmt), None, ds(false, wgpu::CompareFunction::Always, nb), None),
             solid: pipe(&m_scene, &l_main, "vs_t", "fs_t", &terrain, Some(fmt), rep, ds(true, less, nb), back),
             inst: pipe(&m_scene, &l_main, "vsi", "fsi", &boxes, Some(fmt), rep, ds(true, less, nb), back),
             // Wetter: kein Vertex-Puffer, Tiefentest ohne Schreiben, Alpha-Mischung, beide Seiten
             wx: pipe(&m_scene, &l_main, "vs_wx", "fs_wx", &[], Some(fmt), Some(wgpu::BlendState::ALPHA_BLENDING), ds(false, less, nb), None),
+            plant: pipe(&m_scene, &l_main, "vsp", "fsp", &plants, Some(fmt), rep, ds(true, less, nb), back),
+            leaf: pipe(&m_scene, &l_main, "vsp", "fsp_leaf", &plants, Some(fmt), rep, ds(true, less, nb), None),
+            water: pipe(&m_scene, &l_main, "vsw", "fsw", &water, Some(fmt), Some(wgpu::BlendState::ALPHA_BLENDING), ds(false, less, nb), None),
+            fire: pipe(&m_scene, &l_main, "vs_fire", "fs_fire", &[], Some(fmt), Some(add), ds(false, less, nb), None),
         };
         let direct = scene_pipes(format);
         let hdr = scene_pipes(hdr_fmt);
@@ -279,6 +341,8 @@ impl Gfx {
         let sb = wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 };
         let sh_solid = pipe(&m_scene, &l_env, "vs_t_shadow", "fs_none", &terrain, None, None, ds(true, less, sb), None);
         let sh_inst = pipe(&m_scene, &l_env, "vsi_shadow", "fs_none", &boxes, None, None, ds(true, less, sb), None);
+        let sh_plant = pipe(&m_scene, &l_sh, "vsp_shadow", "fs_none", &plants, None, None, ds(true, less, sb), None);
+        let sh_leaf = pipe(&m_scene, &l_sh, "vsp_shadow", "fsp_shadow", &plants, None, None, ds(true, less, sb), None);
         let p_down = pipe(&m_down, &l_two, "vs_full", "fs_down", &[], Some(hdr_fmt), None, None, None);
         let p_bright = pipe(&m_down, &l_two, "vs_full", "fs_bright", &[], Some(hdr_fmt), None, None, None);
         let p_blur = pipe(&m_down, &l_two, "vs_full", "fs_blur", &[], Some(hdr_fmt), None, None, None);
@@ -294,9 +358,30 @@ impl Gfx {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let near = wgpu::FilterMode::Nearest;
-        let samp_pack = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: clamp, address_mode_v: clamp, mag_filter: near, min_filter: near, ..Default::default() });
-        let pack = rgba_tex(&device, &queue, &[255u8; 4], 1, 1);
+        let rp = wgpu::AddressMode::Repeat;
+        let samp_rep = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: rp,
+            address_mode_v: rp,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let dummy_arr = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let env_sh = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<Env>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let bind_env1 = bind(&device, &bgl_env, &[env_sh.as_entire_binding()]);
 
         // ein Indexpuffer für alle Rechtecke: 0 1 2, 0 2 3 – immer wieder
         let indices: Vec<u32> = (0..MAX_QUADS as u32).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| q * 4 + k)).collect();
@@ -323,7 +408,8 @@ impl Gfx {
         let info = adapter.get_info();
         let webgpu = info.backend == wgpu::Backend::BrowserWebGpu;
         let adapter_name = format!("{} {}", info.name, info.driver).trim().to_string();
-        let t = Self::make_targets(&device, &bgl_main, &bgl_two, &bgl_post, &env, &samp_lin, &samp_cmp, &pack, &samp_pack, hdr_fmt, w, h, 0);
+        let arrs = [&dummy_arr, &dummy_arr, &dummy_arr];
+        let t = Self::make_targets(&device, [&bgl_main, &bgl_two, &bgl_post, &bgl_sh], [&env, &env_sh], &samp_lin, &samp_cmp, &samp_rep, arrs, hdr_fmt, w, h, 0);
         let ts = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
             let buf = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage, mapped_at_creation: false });
             Ts {
@@ -335,22 +421,23 @@ impl Gfx {
             }
         });
         Ok(Gfx {
-            surface, device, queue, config, direct, hdr, sh_solid, sh_inst, p_down, p_bright, p_blur, p_final,
+            surface, device, queue, config, direct, hdr, sh_solid, sh_inst, sh_plant, sh_leaf, bgl_sh, env_sh, bind_env1, samp_rep,
+            arr: [None, None, None], dummy_arr, plants: None, models: Vec::new(), water: None, water_cap: 0, water_quads: 0, p_down, p_bright, p_blur, p_final,
             bgl_main, bgl_two, bgl_post, bind_env, samp_lin, samp_cmp, env, t, idx, cube, inst,
-            samp_pack, pack, hdr_fmt, hdr8, tier: 0, ts, gpu_ms: 0.0, webgpu, srgb: format.is_srgb(), adapter_name,
+            hdr_fmt, hdr8, tier: 0, ts, gpu_ms: 0.0, webgpu, srgb: format.is_srgb(), adapter_name,
         })
     }
 
     #[allow(clippy::too_many_arguments)]
     fn make_targets(
-        device: &wgpu::Device, bgl_main: &wgpu::BindGroupLayout, bgl_two: &wgpu::BindGroupLayout, bgl_post: &wgpu::BindGroupLayout,
-        env: &wgpu::Buffer, lin: &wgpu::Sampler, cmp: &wgpu::Sampler, pack: &wgpu::TextureView, psamp: &wgpu::Sampler, hdr: wgpu::TextureFormat, w: u32, h: u32, tier: u8,
+        device: &wgpu::Device, [bgl_main, bgl_two, bgl_post, bgl_sh]: [&wgpu::BindGroupLayout; 4], [env, env_sh]: [&wgpu::Buffer; 2],
+        lin: &wgpu::Sampler, cmp: &wgpu::Sampler, rep: &wgpu::Sampler, arr: [&wgpu::TextureView; 3], hdr: wgpu::TextureFormat, w: u32, h: u32, tier: u8,
     ) -> PostProcessTargets {
         let (w, h) = (w.max(1), h.max(1));
         let shadow_size = match tier { 0 => 1, 1 => 1024, _ => 2048 };
         // Eco braucht nur die Tiefe; alles Übrige 1×1, damit die Bindungen gültig bleiben
         let (fw, fh) = if tier == 0 { (1, 1) } else { (w, h) };
-        let shadow = tex(device, shadow_size, shadow_size, DEPTH);
+        let shadow = tex(device, shadow_size * 2, shadow_size, DEPTH);
         let depth = tex(device, w, h, DEPTH);
         let scene = tex(device, fw, fh, hdr);
         let clear = tex(device, fw, fh, hdr);
@@ -358,18 +445,20 @@ impl Gfx {
         let q1 = tex(device, fw.div_ceil(4), fh.div_ceil(4), hdr);
         let q2 = tex(device, fw.div_ceil(8), fh.div_ceil(8), hdr);
         use wgpu::BindingResource::{Sampler as S, TextureView as T};
-        let bind_main = bind(device, bgl_main, &[env.as_entire_binding(), T(&shadow), S(cmp), T(pack), S(psamp)]);
+        let bind_main = bind(device, bgl_main, &[env.as_entire_binding(), T(&shadow), S(cmp), T(arr[0]), S(rep), T(arr[1]), T(arr[2])]);
+        let bind_sh = [env, env_sh].map(|e| bind_at(device, bgl_sh, &[(0, e.as_entire_binding()), (4, S(rep)), (6, T(arr[2]))]));
         let bind_down = bind(device, bgl_two, &[T(&scene), T(&clear), S(lin)]);
         let bind_b1 = bind(device, bgl_two, &[T(&half), T(&half), S(lin)]);
         let bind_b2 = bind(device, bgl_two, &[T(&q1), T(&q1), S(lin)]);
         let bind_post = bind(device, bgl_post, &[T(&scene), T(&clear), T(&depth), T(&half), T(&q1), T(&q2), S(lin)]);
-        PostProcessTargets { key: (w, h, tier), shadow_size, shadow, depth, scene, half, q1, q2, bind_main, bind_down, bind_b1, bind_b2, bind_post }
+        PostProcessTargets { key: (w, h, tier), shadow_size, shadow, depth, scene, half, q1, q2, bind_main, bind_down, bind_b1, bind_b2, bind_post, bind_sh }
     }
 
     fn ensure_targets(&mut self) {
         let key = (self.config.width, self.config.height, self.tier);
         if self.t.key != key {
-            self.t = Self::make_targets(&self.device, &self.bgl_main, &self.bgl_two, &self.bgl_post, &self.env, &self.samp_lin, &self.samp_cmp, &self.pack, &self.samp_pack, self.hdr_fmt, key.0, key.1, key.2);
+            let arrs = [0, 1, 2].map(|i| self.arr[i].as_ref().map_or(&self.dummy_arr, |a| &a.1));
+            self.t = Self::make_targets(&self.device, [&self.bgl_main, &self.bgl_two, &self.bgl_post, &self.bgl_sh], [&self.env, &self.env_sh], &self.samp_lin, &self.samp_cmp, &self.samp_rep, arrs, self.hdr_fmt, key.0, key.1, key.2);
         }
     }
 
@@ -408,8 +497,102 @@ impl Gfx {
         self.queue.write_buffer(b, ORG_BYTES, &verts[..(q * QUAD_BYTES) as usize]);
     }
 
+    /// Eine Mip-Stufe einer Array-Lage aus JS laden (kind 0 Boden-Farbe, 1 Boden-Normale, 2 Pflanzen); das Array entsteht beim ersten Aufruf.
+    #[cfg(target_arch = "wasm32")]
+    pub fn tex(&mut self, kind: usize, layers: u32, size: u32, layer: u32, mip: u32, bmp: &web_sys::ImageBitmap) {
+        if kind > 2 || layer >= layers {
+            return;
+        }
+        if self.arr[kind].is_none() {
+            let format = if kind == 1 { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
+            let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+                mip_level_count: 32 - size.leading_zeros(),
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let v = t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+            self.arr[kind] = Some((t, v));
+            self.t.key = (0, 0, 255);
+            self.ensure_targets();
+        }
+        let Some((t, _)) = &self.arr[kind] else { return };
+        let s = (size >> mip).max(1);
+        if mip >= t.mip_level_count() {
+            return;
+        }
+        self.queue.copy_external_image_to_texture(
+            &wgpu::CopyExternalImageSourceInfo { source: wgpu::ExternalImageSource::ImageBitmap(bmp.clone()), origin: wgpu::Origin2d::ZERO, flip_y: false },
+            wgpu::CopyExternalImageDestInfo { texture: t, mip_level: mip, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All, color_space: wgpu::PredefinedColorSpace::Srgb, premultiplied_alpha: false },
+            wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// modelle.bin (Format in crates/pack) hochladen. Rückgabe: Anzahl der Lagen und Lagengröße der Pflanzentextur.
+    pub fn set_models(&mut self, b: &[u8]) -> Result<(u32, u32, u32), String> {
+        let u = |i: usize| b.get(i * 4..i * 4 + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]])).ok_or("modelle.bin zu kurz");
+        if b.get(..4) != Some(b"WM01") {
+            return Err("modelle.bin: falsches Format".into());
+        }
+        let (n, layers, n_jpg, size, nv, ni) = (u(1)? as usize, u(2)?, u(3)?, u(4)?, u(5)? as usize, u(6)? as usize);
+        let mut models = Vec::with_capacity(n);
+        for m in 0..n {
+            let o = 7 + m * 12;
+            let lods = [0, 1, 2].map(|l| [0, 1, 2].map(|k| u(o + 3 + l * 3 + k).unwrap_or(0)));
+            models.push(ModelInfo { art: u(o + 2)?, lods });
+        }
+        let vo = (7 + n * 12) * 4;
+        let io = vo + nv * 32;
+        if b.len() < io + ni * 4 {
+            return Err("modelle.bin unvollständig".into());
+        }
+        let mk = |data: &[u8], usage| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage });
+        self.plants = Some(Plants { vbuf: mk(&b[vo..io], wgpu::BufferUsages::VERTEX), ibuf: mk(&b[io..io + ni * 4], wgpu::BufferUsages::INDEX), inst: None, inst_cap: 0, draws: Vec::new() });
+        self.models = models;
+        Ok((layers, n_jpg, size))
+    }
+
+    /// Pflanzen-Instanzen (je 32 Bytes) und die Zeichenaufrufe darüber.
+    pub fn set_plants(&mut self, inst: &[u8], draws: &[PlantDraw]) {
+        let Some(p) = &mut self.plants else { return };
+        p.draws.clear();
+        if inst.is_empty() {
+            return;
+        }
+        let bytes = inst.len() as u64;
+        if p.inst.is_none() || p.inst_cap < bytes {
+            p.inst_cap = bytes.next_power_of_two().max(1 << 16);
+            p.inst = Some(self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: p.inst_cap, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+        }
+        if let Some(b) = &p.inst {
+            self.queue.write_buffer(b, 0, inst);
+        }
+        p.draws.extend_from_slice(draws);
+    }
+
+    /// Flusswasser: Vierecke à 4 Eckpunkte × 24 Bytes.
+    pub fn set_water(&mut self, quads: &[u8]) {
+        let q = (quads.len() as u64 / WATER_QUAD_BYTES).min(MAX_QUADS as u64);
+        self.water_quads = q as u32;
+        if q == 0 {
+            return;
+        }
+        let bytes = q * WATER_QUAD_BYTES;
+        if self.water.is_none() || self.water_cap < bytes {
+            self.water_cap = bytes.next_power_of_two().max(1 << 14);
+            self.water = Some(self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: self.water_cap, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+        }
+        if let Some(b) = &self.water {
+            self.queue.write_buffer(b, 0, &quads[..bytes as usize]);
+        }
+    }
+
     /// Ein Bild. `visible`: Chunks im Sichtkegel (vorn zuerst), `shadow_vis`: Chunks im Schattenbereich. Rückgabe: gezeichnete Vierecke.
-    pub fn render(&mut self, e: &mut Env, chunks: &[ChunkGpu], visible: &[u32], shadow_vis: &[u32], insts: &[Inst]) -> u32 {
+    pub fn render(&mut self, e: &mut Env, chunks: &[ChunkGpu], visible: &[u32], shadow_vis: [&[u32]; 2], insts: &[Inst]) -> u32 {
         // GPU-Zeit des vorletzten Bildes abholen
         if let Some(ts) = &self.ts {
             if ts.state.load(Ordering::Acquire) == 2 {
@@ -441,11 +624,18 @@ impl Gfx {
         e.par2 = [self.hdr8 as u8 as f32, (tier == 0) as u8 as f32, 1.0 / self.t.shadow_size as f32, 0.0];
         e.scr = [w, h, 1.0 / w, 1.0 / h];
         self.queue.write_buffer(&self.env, 0, bytemuck::bytes_of(e));
+        if tier > 0 {
+            // Kopie für die ferne Kaskade: dort zeichnen die Schatten-Shader mit lvp = lvp2
+            let mut e2 = *e;
+            e2.lvp = e.lvp2;
+            self.queue.write_buffer(&self.env_sh, 0, bytemuck::bytes_of(&e2));
+        }
         let n = insts.len().min(MAX_INST);
         if n > 0 {
             self.queue.write_buffer(&self.inst, 0, bytemuck::cast_slice(&insts[..n]));
         }
         let wx = wx_on(&e.wx);
+        let fire = e.gnd[3] >= 1.0;
         let mut quads = 0;
         let t = &self.t;
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -458,22 +648,29 @@ impl Gfx {
             rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
             rp.set_pipeline(&self.direct.solid);
             quads += draw_terrain(&mut rp, chunks, visible);
-            rp.set_pipeline(&self.direct.inst);
-            draw_inst(&mut rp, &self.cube, &self.inst, n);
+            self.draw_scene_extra(&mut rp, &self.direct, n, fire);
             if wx {
                 rp.set_pipeline(&self.direct.wx);
                 rp.draw(0..6, 0..WX_PARTICLES);
             }
         } else {
             {
-                // Schattenkarte aus Sicht von Sonne/Mond
+                // Schattenkarte aus Sicht von Sonne/Mond: links die nahe, rechts die ferne Kaskade
                 let mut rp = begin(&mut enc, None, Some(&t.shadow), tsw(Some(0), None));
-                rp.set_bind_group(0, &self.bind_env, &[]);
-                rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
-                rp.set_pipeline(&self.sh_solid);
-                draw_terrain(&mut rp, chunks, shadow_vis);
-                rp.set_pipeline(&self.sh_inst);
-                draw_inst(&mut rp, &self.cube, &self.inst, n);
+                let s = t.shadow_size as f32;
+                for c in 0..2 {
+                    rp.set_viewport(c as f32 * s, 0.0, s, s, 0.0, 1.0);
+                    rp.set_bind_group(0, if c == 0 { &self.bind_env } else { &self.bind_env1 }, &[]);
+                    rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
+                    rp.set_pipeline(&self.sh_solid);
+                    draw_terrain(&mut rp, chunks, shadow_vis[c]);
+                    rp.set_pipeline(&self.sh_inst);
+                    draw_inst(&mut rp, &self.cube, &self.inst, n);
+                    if let Some(p) = &self.plants {
+                        rp.set_bind_group(0, &t.bind_sh[c], &[]);
+                        draw_plants(&mut rp, p, &self.models, &self.sh_plant, &self.sh_leaf, Some(c as u8));
+                    }
+                }
             }
             {
                 // feste Szene in HDR
@@ -484,8 +681,7 @@ impl Gfx {
                 rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
                 rp.set_pipeline(&self.hdr.solid);
                 quads += draw_terrain(&mut rp, chunks, visible);
-                rp.set_pipeline(&self.hdr.inst);
-                draw_inst(&mut rp, &self.cube, &self.inst, n);
+                self.draw_scene_extra(&mut rp, &self.hdr, n, fire);
                 if wx {
                     rp.set_pipeline(&self.hdr.wx);
                     rp.draw(0..6, 0..WX_PARTICLES);
@@ -510,6 +706,63 @@ impl Gfx {
         }
         frame.present();
         quads
+    }
+}
+
+impl Gfx {
+    /// Nach dem Gelände: Pflanzen, Würfel-Instanzen, Wasser (durchsichtig, zuletzt).
+    fn draw_scene_extra(&self, rp: &mut wgpu::RenderPass<'_>, p: &Pipes, n: usize, fire: bool) {
+        if let Some(pl) = &self.plants {
+            draw_plants(rp, pl, &self.models, &p.plant, &p.leaf, None);
+        }
+        rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
+        rp.set_pipeline(&p.inst);
+        draw_inst(rp, &self.cube, &self.inst, n);
+        if let (Some(w), true) = (&self.water, self.water_quads > 0) {
+            rp.set_pipeline(&p.water);
+            rp.set_vertex_buffer(0, w.slice(..self.water_quads as u64 * WATER_QUAD_BYTES));
+            rp.draw_indexed(0..self.water_quads * 6, 0, 0..1);
+        }
+        if fire {
+            // 6 Flammenzungen + 40 Funken
+            rp.set_pipeline(&p.fire);
+            rp.draw(0..6, 0..46);
+        }
+    }
+}
+
+/// Art-Nummern wie welt_shared::flora::Art.
+const ART_GRAS: u32 = 3;
+const ART_KLEIN: u32 = 2;
+const ART_KIESEL: u32 = 5;
+
+/// Pflanzen zeichnen: erst alle deckenden Teile, dann die maskierten (Blätter). Schatten: kein Gras; ferne Kaskade nur grobe LODs, ohne Kleinzeug.
+fn draw_plants(rp: &mut wgpu::RenderPass<'_>, p: &Plants, models: &[ModelInfo], op: &wgpu::RenderPipeline, mask: &wgpu::RenderPipeline, shadow: Option<u8>) {
+    let Some(inst) = &p.inst else { return };
+    if p.draws.is_empty() {
+        return;
+    }
+    rp.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+    rp.set_vertex_buffer(0, p.vbuf.slice(..));
+    rp.set_vertex_buffer(1, inst.slice(..));
+    for (k, pipe) in [op, mask].into_iter().enumerate() {
+        rp.set_pipeline(pipe);
+        for d in &p.draws {
+            let Some(m) = models.get(d.m as usize) else { continue };
+            let lod = match shadow {
+                None => d.lod,
+                Some(_) if m.art == ART_GRAS => continue,
+                Some(0) => d.lod,
+                Some(_) if m.art == ART_KLEIN || m.art == ART_KIESEL => continue,
+                Some(_) => 2,
+            } as usize;
+            let ni = shadow.map_or(d.n, |c| d.sh[c as usize]);
+            let [first, nop, nmask] = m.lods[lod.min(2)];
+            let (s, n) = if k == 0 { (first, nop) } else { (first + nop, nmask) };
+            if n > 0 && ni > 0 {
+                rp.draw_indexed(s..s + n, 0, d.start..d.start + ni);
+            }
+        }
     }
 }
 
@@ -570,10 +823,11 @@ mod tests {
         let e = Env::zeroed();
         let base = &e as *const Env as usize;
         let scr = &e.scr as *const _ as usize - base;
-        assert_eq!(scr, 3 * 64 + 10 * 16);
+        assert_eq!(scr, 4 * 64 + 10 * 16);
         assert_eq!(&e.wx as *const _ as usize - base, scr + 16);
         assert_eq!(&e.post as *const _ as usize - base, scr + 32);
-        assert_eq!(&e.lpos as *const _ as usize - base, scr + 48);
+        assert_eq!(&e.fog as *const _ as usize - base, scr + 48);
+        assert_eq!(&e.lpos as *const _ as usize - base, scr + 64);
         assert_eq!(std::mem::size_of::<Env>() % 16, 0);
     }
 

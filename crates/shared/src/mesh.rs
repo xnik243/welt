@@ -2,6 +2,7 @@
 //! ein Viereck je Kante mit Wechsel. Eingabe: 34³ Proben (Chunk + 1 Rand), Ausgabe: Vierecke mit je 4 gepackten Eckpunkten.
 //! Eckpunkt = 3 × u32: [0] x | y << 16, [1] z | Normale (oktaedrisch, 2 × u8) << 16, [2] Material.
 //! Orte in 1/1024 m relativ zur Chunk-Ecke, um +1 m verschoben (Bereich −1..33 m).
+use crate::flora::Flora;
 use crate::gen::{self, Heights};
 use crate::vox::{self, Key, Vox, CS, SURF, WY};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,7 @@ pub struct Mesher {
     cell: Vec<u32>,
     pos: Vec<[f32; 3]>,
     verts: Vec<Vert>,
+    flora: Option<Flora>,
 }
 
 const EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
@@ -142,6 +144,44 @@ pub struct Job {
 pub struct Done {
     pub col: [i32; 2],
     pub chunks: Vec<(Key, Vec<u8>)>,
+    /// Pflanzen und Ortsteile der Spalte (flora::encode, 32 Bytes je Stück)
+    pub plants: Vec<u8>,
+    /// Flusswasser: Vierecke aus je 4 Eckpunkten [x, Spiegel, z, Tiefe, Fluss x, Fluss z] als f32 LE
+    pub water: Vec<u8>,
+}
+
+/// Wasserfläche der Spalte im 2-m-Raster: nur Zellen, die ins Flussbett reichen; die Ränder stecken im Ufer.
+fn water(seed: u32, cx: i32, cz: i32, out: &mut Vec<u8>) {
+    const N: usize = 17;
+    let mut g = [[0f32; 3]; N * N];
+    let mut any = false;
+    for j in 0..N {
+        for i in 0..N {
+            let s = gen::shape(seed, (cx * CS + 2 * i as i32) as f32, (cz * CS + 2 * j as i32) as f32);
+            g[j * N + i] = [s.0, s.1, s.2];
+            any |= s.2 < 1.15;
+        }
+    }
+    if !any {
+        return;
+    }
+    let wl = |i: usize, j: usize| g[j.min(N - 1) * N + i.min(N - 1)][1];
+    for j in 0..N - 1 {
+        for i in 0..N - 1 {
+            let c = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            if c.iter().all(|&(a, b)| g[b * N + a][2] >= 1.15) {
+                continue;
+            }
+            for (a, b) in c {
+                let [h, w, _] = g[b * N + a];
+                // Fließrichtung = Gefälle des Spiegels
+                let fx = (wl(a.saturating_sub(1), b) - wl(a + 1, b)) * 0.25;
+                let fz = (wl(a, b.saturating_sub(1)) - wl(a, b + 1)) * 0.25;
+                let v = [(cx * CS + 2 * a as i32) as f32, w, (cz * CS + 2 * b as i32) as f32, w - h, fx, fz];
+                out.extend(v.iter().flat_map(|f| f.to_le_bytes()));
+            }
+        }
+    }
 }
 
 impl Mesher {
@@ -155,7 +195,16 @@ impl Mesher {
             (lo, hi) = (lo.min(k[1] - 1), hi.max(k[1] + 1));
         }
         let (mut f, mut out) = (Vec::with_capacity(P * P * P), Vec::new());
-        let mut done = Done { col: job.col, chunks: Vec::new() };
+        let mut done = Done { col: job.col, chunks: Vec::new(), plants: Vec::new(), water: Vec::new() };
+        if self.flora.as_ref().is_none_or(|f| f.seed != job.seed) {
+            self.flora = Some(Flora::new(job.seed));
+        }
+        if let Some(fl) = &self.flora {
+            let mut ps = Vec::new();
+            fl.column(cx, cz, &hs, &mut ps);
+            crate::flora::encode(&ps, &mut done.plants);
+        }
+        water(job.seed, cx, cz, &mut done.water);
         for cy in lo.max(0)..=hi.min(WY - 1) {
             let k = [cx, cy, cz];
             gen::padded(k, &hs, &mut f);
