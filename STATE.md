@@ -13,7 +13,6 @@ Ziel: Ich-Perspektive, offene Welt, bauen, grinden, mit Freunden (Richtung Valhe
 - Shader prüfen: `naga crates/client/src/shaders/scene.wgsl` (naga-cli).
 - Alte Campus-Unterlagen: `alt-campus/` (Verträge, Spec, alter Stand).
 
-## Stufen
-- [ ] 1 Kern: große Welt mit Nachladen, Gelände-Generator (Biome, Berge), SkyBlock/Hub/Lern-Duell raus, echte Konten, Freunde per Link
-- [ ] 2 Look: glattes Gelände, Modelle (CC0), Licht Richtung Valheim
-- [ ] 3 Grind: Rohstoffe, Crafting-Stufen, Gegner, Bosse
+## Phasen (Details, Abnahmen, Regeln: PLAN.md)
+- [ ] 1 Fundament · [ ] 2 Das erste Tal (Look-Probe) · [ ] 3 Offene Welt · [ ] 4 Sammeln/Craften/Bauen · [ ] 5 Kämpfen/Grind · [ ] 6 Mit Freunden
+- Offene Entscheidungen des Users: PLAN.md Abschnitt 8.
