@@ -27,6 +27,14 @@ Ziel: Ich-Perspektive, offene Welt, bauen, grinden, mit Freunden (Richtung Valhe
 - `crates/pack`: glTF → `modelle.bin` (3 Detailstufen, ausgedünnte Blattkarten, Stamm bleibt), Textur-Arrays (Boden: Farbe/Normal+Höhe; Pflanzen: deckend/maskiert), Farb-Pass für die kalte Stimmung.
 - Grafik: Triplanar-Boden mit Höhen-Überblendung, 2 Schattenkaskaden (Pflanzen werfen nur bis 100/300 m Schatten), Höhennebel, Wolken, Sterne, Fluss-Wasser, Lagerfeuer (Billboard-Flammen + Funken), kalte Farbkorrektur.
 
+## Aufbau (Innsbruck, Branch `feat/innsbruck-world`)
+- `tools/geo_pipeline/build_innsbruck.py`: lädt offline Land-Tirol-DGM und OSM und baut daraus Höhen, Maske, Wasser, POIs und Prüfungen. `welt-pack --nur-gelaende` packt alles in `web/assets/terrain.bin`.
+- `shared/geo`: lädt `terrain.bin` (Server, Hauptthread und jeder Worker je einmal). `gen::shape` liest echte Höhen statt Rauschen.
+- Die Welt umfasst x, z von 5120 bis 11 264 (Chunks 160 bis 351) und y von 0 bis 2048 m (WY = 64). Welt-y 0 entspricht 520 m ü. A.
+- Bitgleich-Abgleich: `Hello.geo` enthält die Prüfsumme `gen::fingerprint`. Der Browser meldet in der Konsole „Geodaten bitgleich mit dem Server“.
+- Luftbilder: `?ort=x,z,Höhe,Ziel-x,Ziel-z`.
+- Stand, Übergabe und offene Punkte stehen in `MORNING-REPORT.md`.
+
 ## Messwerte
 Messflug = 60 s Acht (Radius 520 m) 30 m über Grund um den Startort, Kopfloses Chrome 1920×1080, WebGPU, RTX 3070.
 Kopfloses Chrome begrenzt auf ~280 Bilder/s, daher zählen die ms-Werte.
@@ -38,13 +46,19 @@ Kopfloses Chrome begrenzt auf ~280 Bilder/s, daher zählen die ms-Werte.
 | 03.12.2026 Phase 2 | 0 Eco | 256 m | 0,16 ms | 2,02 ms | 3,7 ms | 1164 ms (Start) | 4 (Start) | 326 / 109k |
 | 03.12.2026 Phase 2 | 1 Hoch | 384 m | 0,41 ms | 5,10 ms | 10,8 ms | 14,3 ms | 0 | 634 / 206k |
 | 03.12.2026 Phase 2 | 2 Ultra | 512 m | 0,72 ms | 9,12 ms | 17,8 ms | 21,6 ms | 0 | 1067 / 373k |
+| 04.12.2026 Innsbruck | 0 Eco | 256 m | 0,23 ms | 0,53 ms | 3,7 ms | 10,7 ms | 0 | 246 / 84k |
+| 04.12.2026 Innsbruck | 1 Hoch | 384 m | 0,51 ms | 0,98 ms | 3,7 ms | 14,2 ms | 0 | 513 / 182k |
+| 04.12.2026 Innsbruck | 2 Ultra | 512 m | 0,69 ms | 1,50 ms | 3,7 ms | 7,2 ms | 0 | 925 / 312k |
+| 04.12.2026 Innsbruck | 3 Extrem | 640 m | 0,84 ms | 2,02 ms | 3,7 ms | 17,8 ms | 0 | 1449 / 463k |
 
 Phase 2: Pflanzen kosten den Großteil (Hoch: 5,5 Mio. Dreiecke im Bild, 2,5 Mio. in den Schatten). Die Eco-Ruckler kamen nur beim Kaltstart direkt nach dem Serverstart.
+
+Innsbruck: Der Messflug kreist um den Hofgarten, also über der Stadt mit wenig Wald. Darum ist er viel billiger als die Waldwerte aus Phase 2. Ein Messflug über dem Wald der Nordkette kommt in Schritt 5.
 
 Budget (PLAN.md): Hauptthread ≤ 6 ms, GPU ≤ 12 ms.
 
 ## Phasen (Details, Abnahmen, Regeln: PLAN.md)
 - [x] 1 Fundament (03.12.2026; Bilder in `abnahme/phase1/`) · [x] 2 Das erste Tal (03.12.2026; Bilder in `abnahme/phase2/`, Look A/B noch offen: `7-fluss-look-a.jpg` gegen `6-fluss.jpg`) · [ ] 3 Offene Welt · [ ] 4 Sammeln/Craften/Bauen · [ ] 5 Kämpfen/Grind · [ ] 6 Mit Freunden
 - Bewusst vereinfacht (mit `ponytail:` im Code): keine Gelände-LOD (Phase 3), ferne Bäume als ausgedünnte Modelle statt Impostor, Pflanzen ohne Sichtkegel-Auswahl, alle geänderten Chunks roh im Server-Speicher, keine Konten.
-- Nächster Umbau: echte Innsbruck-Daten statt Rausch-Generator, Plan in `INNSBRUCK-PLAN.md` (Branch `feat/innsbruck-world`).
+- Innsbruck-Umbau (`INNSBRUCK-PLAN.md`): Schritte 1–3 sind fertig (04.12.2026, Bilder in `abnahme/innsbruck/`). Schritte 4 (Wald, Wasser, Ruinen, POIs) und 5 (Fernsicht, Nebel, Messflug) sind offen, die Übergabe steht in `MORNING-REPORT.md`.
 - Offene Entscheidungen des Users: PLAN.md Abschnitt 8.
