@@ -1,11 +1,12 @@
 // Hauptthread: startet Spiel (wasm), Worker und Verbindung, lädt Modelle/Texturen, leitet Eingaben weiter.
-// ?stufe=0..3, ?messflug, ?look=a (stilisiert statt Texturen), ?zeit=0..1 (Tagesphase), ?ort=feuer|fluss|wald|ruine|kreis
-import init, { start } from './pkg/welt_client.js?v=__V__';
+// ?stufe=0..3, ?messflug, ?look=a (stilisiert statt Texturen), ?zeit=0..1 (Tagesphase), ?ort=feuer|fluss|wald|ruine|kreis|x,z,Höhe,Ziel-x,Ziel-z (Luftbild)
+import init, { start, geo_init } from './pkg/welt_client.js?v=__V__';
 
 const canvas = document.getElementById('c');
 const mitte = document.getElementById('mitte');
 const text = document.getElementById('text');
 const info = document.getElementById('info');
+const QUELLEN = '\n\nHöhendaten: Datenquelle: Land Tirol – data.tirol.gv.at (CC BY 4.0)\nKartendaten: © OpenStreetMap contributors, ODbL (openstreetmap.org/copyright)';
 const q = new URLSearchParams(location.search);
 const messflug = q.has('messflug');
 const tier = Math.max(0, Math.min(3, parseInt(q.get('stufe') ?? '2', 10) || 0));
@@ -19,6 +20,8 @@ const size = () => {
 await init();
 let g;
 try {
+  // echtes Gelände (offline gebacken, nie live abgefragt); die Worker holen dieselbe Datei aus dem Browser-Cache
+  geo_init(new Uint8Array(await (await fetch('assets/terrain.bin?v=__V__')).arrayBuffer()));
   const zeit = q.has('zeit') ? parseFloat(q.get('zeit')) : -1;
   g = await start(canvas, tier, messflug, q.get('look') === 'a' ? 1 : 0, zeit, q.get('ort') ?? '');
 } catch (e) {
@@ -123,7 +126,7 @@ function frame(now) {
   }
   if (info.style.display === 'block') {
     const o = g.overlay();
-    if (o !== over) info.textContent = over = o;
+    if (o !== over) info.textContent = (over = o) + QUELLEN;
   }
   requestAnimationFrame(frame);
 }

@@ -3,9 +3,8 @@
 
 pub const CS: i32 = 32;
 pub const VOL: usize = (CS * CS * CS) as usize;
-/// Weltgröße in Chunks: x/z 0..WX (4096 m), y 0..WY (320 m).
-pub const WX: i32 = 128;
-pub const WY: i32 = 10;
+/// Welthöhe in Chunks: y 0..WY (2048 m über 520 m ü. A.); x/z kommen aus den Geodaten (`col_in_world`).
+pub const WY: i32 = 64;
 pub const SURF: u8 = 128;
 /// Dichte-Anstieg je Meter (Gelände und Kugel-Werkzeug gleich, damit Kanten weich ineinander laufen).
 pub const SLOPE: f32 = 32.0;
@@ -40,7 +39,13 @@ pub fn key_of(x: i32, y: i32, z: i32) -> Key {
 }
 
 pub fn in_world(k: Key) -> bool {
-    (0..WX).contains(&k[0]) && (0..WY).contains(&k[1]) && (0..WX).contains(&k[2])
+    col_in_world([k[0], k[2]]) && (0..WY).contains(&k[1])
+}
+
+/// Chunk-Spalte (cx, cz) innerhalb der Geodaten?
+pub fn col_in_world(c: [i32; 2]) -> bool {
+    let r = crate::geo::get().ck();
+    (r[0]..r[2]).contains(&c[0]) && (r[1]..r[3]).contains(&c[1])
 }
 
 /// Lauflängen: je Lauf Dichte, Material, Länge (u16 LE).

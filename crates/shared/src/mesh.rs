@@ -251,18 +251,19 @@ mod tests {
 
     #[test]
     fn spalte_mit_aenderung() {
+        crate::geo::test_init();
         let mut m = Mesher::default();
-        let a = m.column(&Job { seed: 1, col: [64, 64], mods: vec![] });
+        let a = m.column(&Job { seed: 1, col: [264, 249], mods: vec![] });
         assert!(!a.chunks.is_empty());
-        let (x, z) = (64 * CS + 16, 64 * CS + 16);
+        let (x, z) = (264 * CS + 16, 249 * CS + 16);
         let h = gen::height(1, x as f32, z as f32);
         let k = vox::key_of(x, h as i32, z);
         // unveränderter Chunk als „Änderung“: Ergebnis muss gleich bleiben (Generator und Überlagerung passen zusammen)
-        let same = m.column(&Job { seed: 1, col: [64, 64], mods: vec![(k, vox::rle(&gen::chunk(1, k)))] });
+        let same = m.column(&Job { seed: 1, col: [264, 249], mods: vec![(k, vox::rle(&gen::chunk(1, k)))] });
         assert_eq!(a.chunks, same.chunks);
         let mut d = gen::chunk(1, k);
         assert!(vox::sphere(&mut d, [k[0] * CS, k[1] * CS, k[2] * CS], [x as f32, h, z as f32], 3.0, false, 0));
-        let b = m.column(&Job { seed: 1, col: [64, 64], mods: vec![(k, vox::rle(&d))] });
+        let b = m.column(&Job { seed: 1, col: [264, 249], mods: vec![(k, vox::rle(&d))] });
         assert_ne!(a.chunks, b.chunks);
     }
 }

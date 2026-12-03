@@ -15,7 +15,7 @@ wgpu = { version = "24", default-features = false, features = ["webgpu", "webgl"
 wasm-bindgen = "=0.2.100"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement", "ImageBitmap"] }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "ImageBitmap", "console"] }
 glam = { version = "0.29", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
 console_error_panic_hook = "0.1"

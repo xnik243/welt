@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::Sender;
 use welt_shared::gen;
 use welt_shared::proto::{self, C2S, S2C};
-use welt_shared::vox::{self, mat, Key, Vox, CS, WX, WY};
+use welt_shared::vox::{self, mat, Key, Vox, CS, WY};
 
 pub const MAX_PLAYERS: usize = 10;
 const SEED: u32 = 20_261_203;
@@ -26,6 +26,8 @@ pub struct Game {
     db: Connection,
     pub seed: u32,
     pub spawn: [f32; 3],
+    /// Gelände-Prüfsumme für den Bitgleich-Abgleich mit dem Browser.
+    pub geo: u64,
     // ponytail: alle geänderten Chunks roh im Speicher (64 KB je Chunk); bei vielen Tausend als RLE halten
     mods: HashMap<Key, Vec<Vox>>,
     dirty: HashSet<Key>,
@@ -72,7 +74,7 @@ impl Game {
                 }
             }
         }
-        Ok(Game { db, seed, spawn: gen::Valley::new(seed).spawn, mods, dirty: HashSet::new(), players: HashMap::new(), next: 0 })
+        Ok(Game { db, seed, spawn: gen::Valley::new(seed).spawn, geo: gen::fingerprint(seed), mods, dirty: HashSet::new(), players: HashMap::new(), next: 0 })
     }
 
     /// Neuer Spieler; None, wenn die Welt voll ist.
@@ -88,7 +90,7 @@ impl Game {
         let (x, z) = (self.spawn[0] + 3.0 * a.cos(), self.spawn[2] + 3.0 * a.sin());
         let s = [x, gen::height(self.seed, x, z) + 1.0, z];
         queue.sort_by(|a, b| d2(center(*b), s).total_cmp(&d2(center(*a), s)));
-        send(&tx, &S2C::Hello { id, seed: self.seed, spawn: s, mods: self.mods.keys().copied().collect() });
+        send(&tx, &S2C::Hello { id, seed: self.seed, spawn: s, mods: self.mods.keys().copied().collect(), geo: self.geo });
         self.players.insert(id, Player { tx, p: s, yaw: 0.0, queue, last_edit: Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now) });
         Some(id)
     }
@@ -102,8 +104,8 @@ impl Game {
         match m {
             C2S::Pos { p, yaw } => {
                 if p.iter().all(|v| v.is_finite()) && yaw.is_finite() {
-                    let lim = [(WX * CS) as f32, (WY * CS) as f32, (WX * CS) as f32];
-                    pl.p = [p[0].clamp(0.0, lim[0]), p[1].clamp(-16.0, lim[1] + 64.0), p[2].clamp(0.0, lim[2])];
+                    let b = welt_shared::geo::get().bounds();
+                    pl.p = [p[0].clamp(b[0], b[2]), p[1].clamp(-16.0, (WY * CS) as f32 + 64.0), p[2].clamp(b[1], b[3])];
                     pl.yaw = yaw;
                 }
             }
@@ -191,6 +193,7 @@ mod tests {
     fn graben_verteilen_speichern_laden() {
         let path = std::env::temp_dir().join(format!("welt-test-{}.db", std::process::id()));
         let path = path.to_str().unwrap();
+        welt_shared::geo::test_init();
         let mut g = Game::open(path).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let id = g.join(tx).unwrap();

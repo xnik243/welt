@@ -12,8 +12,8 @@ pub enum C2S {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum S2C {
-    /// Nach dem Verbinden: eigene Nummer, Seed, Startort und alle geänderten Chunks (Daten folgen nach Nähe).
-    Hello { id: u32, seed: u32, spawn: [f32; 3], mods: Vec<Key> },
+    /// Nach dem Verbinden: eigene Nummer, Seed, Startort, alle geänderten Chunks (Daten folgen nach Nähe) und die Gelände-Prüfsumme (gen::fingerprint).
+    Hello { id: u32, seed: u32, spawn: [f32; 3], mods: Vec<Key>, geo: u64 },
     /// Daten eines geänderten Chunks (vox::rle).
     Chunk { k: Key, rle: Vec<u8> },
     /// Alle anderen Spieler: Nummer, Füße, Blickrichtung.

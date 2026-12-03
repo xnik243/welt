@@ -7,4 +7,4 @@ D="${TMPDIR:-/tmp}/welt-foto"; mkdir -p "$D"
 C=$!
 node "$(dirname "$0")/bild.mjs" 9334 "${3:-20000}" "$2"
 kill $C 2>/dev/null; wait $C 2>/dev/null; sleep 2
-grep -aE "CONSOLE.*(rror|Assets|panicked)|Uncaught" "$D/log.txt" | cut -c1-300 | head -8
+grep -aE "CONSOLE.*(rror|Assets|panicked|Geodaten)|Uncaught" "$D/log.txt" | cut -c1-300 | head -8

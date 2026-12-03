@@ -83,6 +83,7 @@ async fn page(State(app): State<App>, Path(path): Path<String>, RawQuery(q): Raw
         "ktx2" => "image/ktx2",
         "glb" => "model/gltf-binary",
         "bin" => "application/octet-stream",
+        "json" => "application/json",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let Ok(mut data) = tokio::fs::read(std::path::Path::new(&app.cfg.web).join(file)).await else { return StatusCode::NOT_FOUND.into_response() };

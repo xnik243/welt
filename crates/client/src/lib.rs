@@ -9,7 +9,7 @@ use wasm_bindgen::prelude::*;
 use welt_shared::gen;
 use welt_shared::mesh::{Done, Job};
 use welt_shared::proto::{self, C2S, S2C};
-use welt_shared::vox::{self, Key, Vox, CS, SURF, WX, WY};
+use welt_shared::vox::{self, Key, Vox, CS, SURF, WY};
 
 const DAY: f64 = 1200.0; // Sekunden je Tag
 const START_PHASE: f64 = 0.14; // Vormittag
@@ -132,6 +132,12 @@ pub struct Game {
     bench: Option<Bench>,
 }
 
+/// Geodaten (assets/terrain.bin) laden, vor `start`.
+#[wasm_bindgen]
+pub fn geo_init(b: &[u8]) -> Result<(), JsValue> {
+    welt_shared::geo::init(b).map_err(|e| JsValue::from_str(&e))
+}
+
 #[wasm_bindgen]
 pub async fn start(canvas: web_sys::HtmlCanvasElement, tier: u8, messflug: bool, look: u8, zeit: f64, ort: String) -> Result<Game, JsValue> {
     let (w, h) = (canvas.width(), canvas.height());
@@ -214,8 +220,14 @@ impl Game {
     pub fn net(&mut self, b: &[u8]) {
         let Some(m) = proto::dec::<S2C>(b) else { return };
         match m {
-            S2C::Hello { seed, spawn, mods, .. } => {
+            S2C::Hello { seed, spawn, mods, geo, .. } => {
                 self.t.seed = seed;
+                let own = gen::fingerprint(seed);
+                if own == geo {
+                    web_sys::console::log_1(&format!("Geodaten bitgleich mit dem Server ({own:016x})").into());
+                } else {
+                    web_sys::console::error_1(&format!("Geodaten weichen ab: Browser {own:016x}, Server {geo:016x}").into());
+                }
                 self.spawn = Vec3::from(spawn);
                 self.pos = self.spawn;
                 self.pending = mods.into_iter().collect();
@@ -523,7 +535,13 @@ fn walk(t: &Terrain, pos: &mut Vec3, vel: &mut Vec3, ground: &mut bool, target: 
             *pos = np;
         }
     }
-    *pos = pos.clamp(Vec3::new(0.5, -20.0, 0.5), Vec3::new((WX * CS) as f32 - 0.5, (WY * CS) as f32 + 200.0, (WX * CS) as f32 - 0.5));
+    *pos = clamp_world(*pos);
+}
+
+/// Im Gelände der Geodaten halten (0,5 m vom Rand).
+fn clamp_world(p: Vec3) -> Vec3 {
+    let b = welt_shared::geo::get().bounds();
+    p.clamp(Vec3::new(b[0] + 0.5, -20.0, b[1] + 0.5), Vec3::new(b[2] - 0.5, (WY * CS) as f32 + 200.0, b[3] - 0.5))
 }
 
 impl Game {
@@ -547,7 +565,7 @@ impl Game {
         for dz in -r..=r {
             for dx in -r..=r {
                 let c = [pc[0] + dx, pc[1] + dz];
-                if dx * dx + dz * dz <= r * r && (0..WX).contains(&c[0]) && (0..WX).contains(&c[1]) {
+                if dx * dx + dz * dz <= r * r && vox::col_in_world(c) {
                     self.cols.entry(c).or_insert_with(Col::new);
                 }
             }
@@ -572,6 +590,7 @@ impl Game {
         let seed = self.t.seed;
         let ground = |x: f32, z: f32| Vec3::new(x, gen::height(seed, x, z), z);
         let at = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
+        let mut lift = 0.0;
         let (from, to) = match self.ort.as_str() {
             "feuer" => (at(v.camp) + Vec3::new(4.5, 0.0, 3.0), at(v.camp)),
             "kreis" => (at(v.circle) + Vec3::new(-11.0, 0.0, 9.0), at(v.circle)),
@@ -598,13 +617,21 @@ impl Game {
                 let p = best.1;
                 (p, p + (p - s).normalize_or_zero() * 30.0)
             }
+            // ort=x,z,Höhe über Boden,Ziel-x,Ziel-z: Bild aus der Luft, schaltet Fliegen ein
+            o if o.contains(',') => {
+                let v: Vec<f32> = o.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                let [x, z, up, tx, tz] = v[..] else { return };
+                lift = up;
+                (Vec3::new(x, 0.0, z), ground(tx, tz))
+            }
             _ => return,
         };
-        let from = ground(from.x, from.z) + Vec3::Y * 0.2;
+        let from = ground(from.x, from.z) + Vec3::Y * (0.2 + lift);
         let d = to - from;
         self.pos = from;
         self.yaw = (-d.x).atan2(-d.z);
-        self.pitch = -0.06;
+        self.pitch = if lift > 0.0 { (d.y / Vec2::new(d.x, d.z).length().max(1.0)).atan() } else { -0.06 };
+        self.fly |= lift > 0.0;
     }
 
     /// Pflanzen nach Entfernung in Modell × LOD sortieren und hochladen; Flusswasser sammeln.
@@ -690,7 +717,7 @@ impl Game {
         if self.fly {
             let up = (jump as i32 - k("KeyC") as i32) as f32;
             let v = (wish + Vec3::Y * up).normalize_or_zero() * if run { 70.0 } else { 20.0 };
-            self.pos = (self.pos + v * dt).clamp(Vec3::splat(0.5), Vec3::new((WX * CS) as f32 - 0.5, (WY * CS) as f32 + 200.0, (WX * CS) as f32 - 0.5));
+            self.pos = clamp_world(self.pos + v * dt);
             return;
         }
         walk(&self.t, &mut self.pos, &mut self.vel, &mut self.ground, wish * if run { 8.0 } else { 4.5 }, jump, dt);
@@ -947,8 +974,10 @@ mod tests {
 
     #[test]
     fn landen_laufen_reinfallen() {
+        welt_shared::geo::test_init();
         let mut t = Terrain { seed: 20_261_203, mods: HashMap::new() };
-        let (x, z) = (2000.5f32, 2000.5f32);
+        let s = welt_shared::geo::get().start;
+        let (x, z) = (s[0] + 0.5, s[2] + 0.5);
         let h = gen::height(t.seed, x, z);
         let (mut p, mut v, mut g) = (Vec3::new(x, h + 3.0, z), Vec3::ZERO, false);
         let dt = 1.0 / 60.0;

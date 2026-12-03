@@ -143,7 +143,7 @@ impl Flora {
         };
         // Bäume, 4-m-Raster: dichter Wald, dazwischen einzelne; tote am Waldrand, Kiefern oben und in Kiefernflecken
         scatter(8, 1, out, &|x, z, h, top, slope, r| {
-            if slope > 0.8 || top == mat::SAND || h > 205.0 {
+            if slope > 0.8 || top == mat::SAND || h > gen::SNOW_Y - 40.0 {
                 return None;
             }
             let f = gen::forest(seed, x, z);
@@ -153,7 +153,7 @@ impl Flora {
             }
             let r4 = rnd((x * 7.0) as i32, (z * 7.0) as i32, seed ^ 0x7EE);
             let v = (r4 * 5.0) as u16 % 5;
-            let pine = h > 115.0 || gen::fbm(x / 350.0, z / 350.0, seed ^ 0xB00B, 2) > 0.55;
+            let pine = h > 380.0 || gen::fbm(x / 350.0, z / 350.0, seed ^ 0xB00B, 2) > 0.55;
             let m = if r4 > 0.985 {
                 KNORRIG + v
             } else if r[2] < 0.04 + (0.56 - f).max(0.0) * 0.15 {
@@ -334,6 +334,7 @@ mod tests {
 
     #[test]
     fn verteilung_gleich_und_sinnvoll() {
+        crate::geo::test_init();
         let f = Flora::new(20261203);
         let k = [(f.valley.spawn[0] as i32).div_euclid(CS), (f.valley.spawn[2] as i32).div_euclid(CS)];
         let mut n = [0usize; 7];

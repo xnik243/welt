@@ -1,5 +1,6 @@
-//! Gelände aus dem Seed. Nur +, *, floor und sqrt: Browser (wasm) und Server rechnen bitgleich.
-//! Höhe je Spalte (Großform + Hügel + Bergkämme), daraus Dichte und Material je Zelle.
+//! Gelände: echte Höhen aus den Geodaten (geo), dazu feines Rauschen aus dem Seed. Nur +, *, floor und sqrt: Browser (wasm) und Server rechnen bitgleich.
+//! Höhe je Spalte, daraus Dichte und Material je Zelle.
+use crate::geo::{self, BRUECKE, FELS, GEBAEUDE, WALD, WASSER, WEG};
 use crate::vox::{mat, Key, Vox, CS, SLOPE, SURF, VOL, WY};
 
 pub(crate) fn hash(x: i32, z: i32, s: u32) -> u32 {
@@ -38,63 +39,47 @@ pub(crate) fn fbm(mut x: f32, mut z: f32, s: u32, oct: u32) -> f32 {
     sum / norm
 }
 
-/// Bergkämme 0..1: scharf, wo das Rauschen die Mitte kreuzt; feine Oktaven nur auf den Kämmen.
-fn ridged(mut x: f32, mut z: f32, s: u32, oct: u32) -> f32 {
-    let (mut sum, mut amp, mut norm, mut w) = (0.0, 1.0, 0.0, 1.0);
-    for o in 0..oct {
-        let n = 1.0 - (noise(x, z, s.wrapping_add(o.wrapping_mul(104_729))) * 2.0 - 1.0).abs();
-        let n = n * n * w;
-        w = n;
-        sum += n * amp;
-        norm += amp;
-        amp *= 0.5;
-        (x, z) = (x * 1.6 - z * 1.2, x * 1.2 + z * 1.6);
-    }
-    sum / norm
-}
-
 pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Halbe Flussbreite in Metern (ungefähr; das Rauschen ändert die Steigung) und Umrechnung Rauschen → Halbbreiten.
+/// Kleinste halbe Brückenlänge in Metern.
 pub const RIVER_W: f32 = 8.0;
-const RIVER_K: f32 = 260.0;
+/// Schneegrenze in Welt-Metern (Welt-y 0 = 520 m ü. A., also 1550 m ü. A.).
+pub const SNOW_Y: f32 = 1030.0;
 
-/// Gelände an einer Stelle: (Höhe, Wasserspiegel des Flusses, Abstand zur Flussmitte in Halbbreiten).
-/// Der Fluss folgt der Linie, wo ein großes Rauschen 0,5 kreuzt, und gräbt sich ein Tal; sein Spiegel liegt immer unter dem Gelände ringsum.
+/// Gelände an einer Stelle: (Höhe, Wasserspiegel, Nähe zum Wasser: 0 im Flussbett, 2 am Ufer, 9 fern vom Fluss).
+/// Höhe aus dem Geländemodell (Flussbetten schon eingegraben), dazu ±0,15 m Rauschen außer auf Wegen, Brücken und im Wasser.
 pub fn shape(seed: u32, x: f32, z: f32) -> (f32, f32, f32) {
-    let c = fbm(x / 1400.0, z / 1400.0, seed, 4);
-    let hills = fbm(x / 170.0, z / 170.0, seed ^ 0x5151, 5);
-    let m = smooth(0.52, 0.78, c);
-    let r = if m > 0.0 { ridged(x / 520.0, z / 520.0, seed ^ 0xA3A3, 5) } else { 0.0 };
-    let base = 30.0 + c * 60.0;
-    let mut h = base + hills * 20.0 * (0.5 + c) + r * m * 160.0;
-    let wl = base - 1.0;
-    let t = (fbm(x / 1100.0, z / 1100.0, seed ^ 0x7E7E, 3) - 0.5).abs() * RIVER_K;
-    if t < 8.0 {
-        // Bett 1,8 m unter dem Spiegel, Ufer knapp darüber, nach 8 Halbbreiten wieder das normale Gelände
-        let bed = wl - 1.8 + 2.3 * smooth(0.0, 1.3, t) + (t - 1.0).max(0.0) * 0.6;
-        h = bed + (h - bed) * smooth(1.0, 8.0, t);
+    let g = geo::get();
+    let flat = g.mask_frac(x, z, WEG | WASSER | BRUECKE);
+    let h = g.height(x, z) + (noise(x / 3.0, z / 3.0, seed ^ 0x3131) - 0.5) * 0.3 * (1.0 - flat);
+    match g.water(x, z) {
+        Some(wl) => (h, wl, (1.0 - g.mask_frac(x, z, WASSER)) * 2.0),
+        None => (h, -100.0, 9.0),
     }
-    (h, wl, t)
 }
 
-/// Geländehöhe in Metern (etwa 28..270).
+/// Geländehöhe in Welt-Metern (Innsbruck: etwa 40..1225).
 pub fn height(seed: u32, x: f32, z: f32) -> f32 {
     shape(seed, x, z).0
 }
 
-/// Walddichte 0..1 (ab etwa 0,55 dichter Wald).
-pub fn forest(seed: u32, x: f32, z: f32) -> f32 {
-    fbm(x / 260.0, z / 260.0, seed ^ 0xF0F0, 3)
+/// Walddichte 0..1 aus den Waldflächen der Karte (ab etwa 0,55 Wald).
+pub fn forest(_seed: u32, x: f32, z: f32) -> f32 {
+    geo::get().mask_frac(x, z, WALD)
 }
 
-/// Oberstes Material bei flachem Boden: Matsch am Fluss, liegengebliebene Schneeflecken, Waldboden im Wald, sonst Gras.
+/// Oberstes Material bei flachem Boden: Matsch am Fluss, Fels auf Geröll, Matsch auf Wegen, liegengebliebene Schneeflecken, Waldboden im Wald, sonst Gras.
 fn top(seed: u32, x: f32, z: f32, t: f32) -> u8 {
+    let m = geo::get().mask_at(x, z);
     if t < 1.25 {
         mat::SAND
+    } else if m & FELS != 0 {
+        mat::ROCK
+    } else if m & (WEG | BRUECKE) != 0 {
+        mat::DIRT
     } else if fbm(x / 70.0, z / 70.0, seed ^ 0x5A0, 3) > 0.64 {
         mat::SNOW
     } else if forest(seed, x, z) > 0.55 {
@@ -119,7 +104,7 @@ pub fn vox(h: f32, slope: f32, y: i32, top: u8) -> Vox {
     }
     let m = if slope > 1.0 || depth > 4.0 + (1.0 - slope) * 2.0 {
         mat::ROCK
-    } else if h > 215.0 - slope * 30.0 {
+    } else if h > SNOW_Y - slope * 30.0 {
         mat::SNOW
     } else if depth < 1.2 && slope < 0.6 {
         top
@@ -241,26 +226,6 @@ fn slope2(seed: u32, x: f32, z: f32) -> f32 {
     (height(seed, x + 2.0, z) - h).abs() + (height(seed, x, z + 2.0) - h).abs()
 }
 
-/// Startort: flache Wiese am Waldrand, 50–110 m vom Fluss, mit Blick auf hohe Berge in 350–700 m.
-fn find_spawn(seed: u32) -> [f32; 3] {
-    let c = (crate::vox::WX * CS / 2) as f32;
-    let mut best = (f32::MAX, [c, 0.0, c]);
-    for i in -16..=16 {
-        for j in -16..=16 {
-            let (x, z) = (c + i as f32 * 64.0, c + j as f32 * 64.0);
-            let (h, _, t) = shape(seed, x, z);
-            let view = (0..16).map(|a| (a as f32 * 0.3927, 350.0 + (a % 2) as f32 * 350.0)).map(|(w, r)| height(seed, x + r * w.cos(), z + r * w.sin())).fold(h, f32::max) - h;
-            let near_river = ((t * RIVER_W - 80.0).abs() - 30.0).max(0.0);
-            let edge = (forest(seed, x, z) - 0.5).abs();
-            let score = slope2(seed, x, z) * 20.0 + (h - 60.0).abs() * 0.3 + ((i * i + j * j) as f32).sqrt() * 0.5 - view.min(150.0) * 0.5 + near_river * 0.4 + edge * 60.0;
-            if score < best.0 {
-                best = (score, [x + 0.5, h + 1.0, z + 0.5]);
-            }
-        }
-    }
-    best.1
-}
-
 /// Bester Punkt auf Ringen um `c` (Radius `r0..r1`) nach `cost` (kleiner = besser).
 fn ring_best(c: [f32; 3], r0: f32, r1: f32, cost: impl Fn(f32, f32) -> f32) -> [f32; 2] {
     let mut best = (f32::MAX, [c[0], c[2]]);
@@ -280,33 +245,54 @@ fn ring_best(c: [f32; 3], r0: f32, r1: f32, cost: impl Fn(f32, f32) -> f32) -> [
 }
 
 impl Valley {
+    /// Startort aus der Pipeline (Wiese im Hofgarten); die Orte des Tals ringsum, nicht auf Wegen, Häusern oder im Wasser.
     pub fn new(seed: u32) -> Valley {
-        let spawn = find_spawn(seed);
+        let g = geo::get();
+        let s = g.start;
+        let spawn = [s[0], height(seed, s[0], s[2]) + 1.0, s[2]];
+        let bad = |x: f32, z: f32| if g.mask_at(x, z) & (WEG | GEBAEUDE | WASSER | BRUECKE) != 0 { 999.0 } else { 0.0 };
         let at = |p: [f32; 2]| [p[0], height(seed, p[0], p[1]), p[1]];
-        let camp = at(ring_best(spawn, 6.0, 12.0, |x, z| slope2(seed, x, z)));
-        let circle = at(ring_best(spawn, 80.0, 260.0, |x, z| slope2(seed, x, z) * 25.0 - height(seed, x, z)));
-        let ruin = at(ring_best(spawn, 90.0, 280.0, |x, z| slope2(seed, x, z) * 30.0 + (forest(seed, x, z) - 0.57).abs() * 80.0 + if shape(seed, x, z).2 < 4.0 { 99.0 } else { 0.0 }));
-        // Brücke: nächste Flussmitte; Richtung quer zum Fluss = Gefälle des Fluss-Rauschens
-        let b = ring_best(spawn, 20.0, 400.0, |x, z| shape(seed, x, z).2 * 40.0 + ((x - spawn[0]).powi(2) + (z - spawn[2]).powi(2)).sqrt() * 0.05);
-        let f = |x: f32, z: f32| fbm(x / 1100.0, z / 1100.0, seed ^ 0x7E7E, 3);
-        let grad = |b: [f32; 2]| (f(b[0] + 1.0, b[1]) - f(b[0] - 1.0, b[1]), f(b[0], b[1] + 1.0) - f(b[0], b[1] - 1.0));
-        // auf die Mittellinie ziehen (Newton-Schritte entlang des Gefälles)
-        let mut b = b;
-        for _ in 0..5 {
-            let (gx, gz) = grad(b);
-            let e = (f(b[0], b[1]) - 0.5) * 2.0 / (gx * gx + gz * gz).max(1e-12);
-            b = [b[0] - e * gx, b[1] - e * gz];
+        let camp = at(ring_best(spawn, 6.0, 12.0, |x, z| slope2(seed, x, z) + bad(x, z)));
+        let circle = at(ring_best(spawn, 80.0, 260.0, |x, z| slope2(seed, x, z) * 25.0 - height(seed, x, z) + bad(x, z)));
+        let ruin = at(ring_best(spawn, 90.0, 280.0, |x, z| slope2(seed, x, z) * 30.0 + (forest(seed, x, z) - 0.57).abs() * 80.0 + if shape(seed, x, z).2 < 4.0 { 99.0 } else { 0.0 } + bad(x, z)));
+        // Brücke: nächstes Wasser, dann die kürzeste Querung unter 16 Richtungen, Mitte zwischen die Ufer
+        let b0 = ring_best(spawn, 20.0, 400.0, |x, z| shape(seed, x, z).2 * 40.0 + ((x - spawn[0]).powi(2) + (z - spawn[2]).powi(2)).sqrt() * 0.05);
+        let wet = |x: f32, z: f32| shape(seed, x, z).2 < 1.4;
+        let mut best = (f32::MAX, b0, [1.0f32, 0.0]);
+        for a in 0..16 {
+            let w = a as f32 * 0.19635;
+            let (dx, dz) = (w.cos(), w.sin());
+            let reach = |sg: f32| {
+                let mut r = 0.0;
+                while r < 140.0 && wet(b0[0] + dx * r * sg, b0[1] + dz * r * sg) {
+                    r += 1.0;
+                }
+                r
+            };
+            let (p, q) = (reach(1.0), reach(-1.0));
+            if p + q < best.0 {
+                best = (p + q, [b0[0] + dx * (p - q) * 0.5, b0[1] + dz * (p - q) * 0.5], [dx, dz]);
+            }
         }
-        let (gx, gz) = grad(b);
-        let l = (gx * gx + gz * gz).sqrt().max(1e-9);
-        let (dx, dz) = (gx / l, gz / l);
-        let mut half = RIVER_W;
-        while half < 40.0 && (shape(seed, b[0] + dx * half, b[1] + dz * half).2 < 1.4 || shape(seed, b[0] - dx * half, b[1] - dz * half).2 < 1.4) {
-            half += 1.0;
-        }
+        let (b, [dx, dz]) = (best.1, best.2);
+        let half = (best.0 * 0.5).clamp(RIVER_W, 70.0);
         let wl = shape(seed, b[0], b[1]).1;
         Valley { spawn, camp, circle, ruin, bridge: [b[0], wl, b[1]], bridge_dir: [dx, dz, half + 1.5] }
     }
+}
+
+/// Prüfsumme über das Gelände (FNV-1a über `shape` an 4096 Stellen): Server und Browser vergleichen sie beim Verbinden.
+pub fn fingerprint(seed: u32) -> u64 {
+    let g = geo::get();
+    let mut f = 0xcbf2_9ce4_8422_2325u64;
+    for i in 0..4096 {
+        let (x, z) = (g.x0 + rnd(i, 1, 0xF1A6) * g.size, g.z0 + rnd(i, 2, 0xF1A6) * g.size);
+        let (h, wl, t) = shape(seed, x, z);
+        for b in [h, wl, t].into_iter().flat_map(|v| v.to_bits().to_le_bytes()) {
+            f = (f ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    f
 }
 
 #[cfg(test)]
@@ -315,29 +301,35 @@ mod tests {
 
     #[test]
     fn bitgleich_und_im_rahmen() {
-        let a = chunk(7, [64, 1, 64]);
-        assert_eq!(a, chunk(7, [64, 1, 64]));
-        assert_ne!(a, chunk(8, [64, 1, 64]));
+        geo::test_init();
+        let k = [264, 1, 249];
+        let a = chunk(7, k);
+        assert_eq!(a, chunk(7, k));
+        assert_ne!(a, chunk(8, k));
+        assert_eq!(fingerprint(7), fingerprint(7));
+        assert_ne!(fingerprint(7), fingerprint(8));
+        let g = geo::get();
         for i in 0..2000 {
-            let h = height(20261203, (i * 37 % 4096) as f32, (i * 91 % 4096) as f32);
-            assert!((28.0..300.0).contains(&h), "{h}");
+            let h = height(20261203, g.x0 + (i * 37 % 6144) as f32, g.z0 + (i * 91 % 6144) as f32);
+            assert!((30.0..1300.0).contains(&h), "{h}");
         }
-        let hs = Heights::new(1, 0, 0, 36);
         let v = Valley::new(20261203);
         assert!(shape(20261203, v.bridge[0], v.bridge[2]).2 < 0.5, "{v:?}");
+        let hs = Heights::new(1, k[0] * CS, k[2] * CS, 36);
         let (lo, hi) = hs.layers();
         assert!(lo <= hi && hi < WY);
     }
 
     #[test]
     fn ueberlagerung_trifft_rand() {
-        let k = [3, 1, 3];
+        geo::test_init();
+        let k = [264, 1, 249];
         let hs = Heights::new(1, k[0] * CS - 2, k[2] * CS - 2, CS + 4);
         let mut f = Vec::new();
         padded(k, &hs, &mut f);
         let mut nb = vec![Vox::default(); VOL];
         nb[crate::vox::idx(0, 5, 5)] = Vox { d: 255, m: mat::SNOW };
-        overlay(&mut f, k, [4, 1, 3], &nb); // rechter Nachbar: seine x = 0 ist unsere gepolsterte x = 33
+        overlay(&mut f, k, [265, 1, 249], &nb); // rechter Nachbar: seine x = 0 ist unsere gepolsterte x = 33
         assert_eq!(f[((6 * 34) + 6) * 34 + 33], Vox { d: 255, m: mat::SNOW });
         assert_eq!(f[((6 * 34) + 6) * 34 + 32].m == mat::SNOW, false);
     }
