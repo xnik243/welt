@@ -10,6 +10,7 @@ Ziel: Ich-Perspektive, offene Welt, bauen, grinden, mit Freunden (Richtung Valhe
 - Adresse: `?stufe=0..3` (Eco, Hoch, Ultra = Vorgabe, Extrem), `?messflug` (60-s-Messung, Ergebnis in Bildmitte + Konsole).
 - Steuerung: Klicken, WASD, Shift rennen, Leertaste springen, F fliegen (Leertaste/C), links graben, rechts aufschütten, F3 Leistung.
 - Keine Konten (Server hört nur auf 127.0.0.1); Anmeldung kommt in Phase 6.
+- Messen ohne sichtbares Fenster: `werkzeug/messflug.sh [stufe]`, Bilder: `werkzeug/bild.mjs` (kopfloses Chrome).
 - Tests: `cargo test` (shared + server) und `cargo test -p welt-client` (Physik, Uniform-Belegung).
 - Shader prüfen: `cat common.wgsl scene.wgsl > x.wgsl && naga x.wgsl` (einzeln fehlen die gemeinsamen Teile).
 - Windows: intelligente App-Steuerung ist aus (User, 03.12.2026), sonst blockiert sie Rusts Build-Skripte.
