@@ -7,3 +7,4 @@ rust-version.workspace = true
 [dependencies]
 serde.workspace = true
 bincode.workspace = true
+miniz_oxide = "0.8"

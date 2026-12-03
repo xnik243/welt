@@ -4,6 +4,9 @@
 //! modelle.bin (LE): "WM01", u32 Modelle, Lagen, davon aus pflanzen_a.jpg, Lagengröße, Eckpunkte, Indizes;
 //! je Modell f32 Höhe, f32 Radius, u32 Art, 3 × (u32 erster Index, u32 deckend, u32 maskiert);
 //! Eckpunkte à 32 B: f32×3 Ort, i8×4 Normale, f32×2 UV, u8×4 Farbe, u8×4 (Lage, 1 = maskiert, Wind 0..255, Quader mit Weltmaß-UV: 1 Pflanzentextur, 2 Fels aus den Bodentexturen); Indizes u32.
+//!
+//! terrain.bin: echtes Gelände aus raw_data/geo (tools/geo_pipeline), Format in welt_shared::geo.
+//! Aufruf nur Gelände: cargo run -p welt-pack --release -- --nur-gelaende
 use image::{imageops::FilterType, DynamicImage, RgbImage, RgbaImage};
 use std::collections::HashMap;
 use std::path::Path;
@@ -240,8 +243,67 @@ fn ground() {
     save(DynamicImage::ImageRgb8(norm), "boden_norm.jpg");
 }
 
+/// Gelände-Rohdaten aus raw_data/geo zu web/assets/terrain.bin packen (u16-Raster zeilenweise als Differenzen, dann Deflate).
+fn terrain() {
+    let dir = Path::new("raw_data/geo");
+    let Ok(meta) = std::fs::read_to_string(dir.join("world_meta.json")) else {
+        println!("raw_data/geo fehlt: Gelände übersprungen (erst tools/geo_pipeline/build_innsbruck.py)");
+        return;
+    };
+    let m: serde_json::Value = serde_json::from_str(&meta).expect("world_meta.json");
+    let f = |k: &str| m[k].as_f64().unwrap_or_else(|| panic!("world_meta.json: {k}"));
+    let (n, wn) = (f("grid") as usize, f("water_grid") as usize);
+    let read = |name: &str, len: usize| {
+        let b = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(b.len(), len, "{name}: falsche Größe");
+        b
+    };
+    let delta = |b: Vec<u8>, w: usize| -> Vec<u8> {
+        let v: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let mut out = Vec::with_capacity(b.len());
+        for row in v.chunks_exact(w) {
+            let mut prev = 0u16;
+            for &x in row {
+                out.extend(x.wrapping_sub(prev).to_le_bytes());
+                prev = x;
+            }
+        }
+        out
+    };
+    let blobs = [
+        delta(read("terrain_height.bin", n * n * 2), n),
+        read("terrain_mask.bin", n * n),
+        delta(read("water.bin", wn * wn * 2), wn),
+    ]
+    .map(|b| miniz_oxide::deflate::compress_to_vec(&b, 9));
+    let start = &m["start"];
+    let mut out = b"WT01".to_vec();
+    for v in [m["frame_gk"][0].as_f64().unwrap(), m["frame_gk"][1].as_f64().unwrap()] {
+        out.extend(v.to_le_bytes());
+    }
+    for v in [f("data_x0"), f("data_z0"), f("size_m"), f("res_m"), f("y0_m"), f("y_span_m"), f("water_res_m"), start[0].as_f64().unwrap(), start[1].as_f64().unwrap(), start[2].as_f64().unwrap()] {
+        out.extend((v as f32).to_le_bytes());
+    }
+    for v in [n, wn, blobs[0].len(), blobs[1].len(), blobs[2].len()] {
+        out.extend((v as u32).to_le_bytes());
+    }
+    for b in &blobs {
+        out.extend(b);
+    }
+    std::fs::write(Path::new(OUT).join("terrain.bin"), &out).expect("schreiben");
+    for name in ["world_meta.json", "world_pois.json"] {
+        std::fs::copy(dir.join(name), Path::new(OUT).join(name)).expect(name);
+    }
+    welt_shared::geo::parse(&out).expect("terrain.bin lässt sich nicht wieder lesen");
+    println!("terrain.bin {} KB (Höhe {} KB, Maske {} KB, Wasser {} KB), {n}² Punkte", out.len() / 1024, blobs[0].len() / 1024, blobs[1].len() / 1024, blobs[2].len() / 1024);
+}
+
 fn main() {
     std::fs::create_dir_all(OUT).expect("Ordner");
+    if std::env::args().any(|a| a == "--nur-gelaende") {
+        return terrain();
+    }
+    terrain();
     let only_models = std::env::args().any(|a| a == "--nur-modelle");
     let mut layers = Layers::default();
     let mut meshes: Vec<Mesh> = MODELS.iter().filter(|m| !m.name.starts_with('@')).map(|m| load_gltf(m.name, &mut layers)).collect();

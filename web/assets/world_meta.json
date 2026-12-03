@@ -1,0 +1,123 @@
+{
+ "name": "Innsbruck",
+ "crs": "EPSG:31254",
+ "origin_latlon": [
+  47.2686,
+  11.3933
+ ],
+ "origin_gk": [
+  80224,
+  237184
+ ],
+ "world_to_gk": "E = frame_gk[0] + x, N = frame_gk[1] - z (x nach Osten, z nach Süden, y nach oben)",
+ "frame_gk": [
+  72032.0,
+  245376.0
+ ],
+ "frame_m": 16384.0,
+ "data_x0": 5120.0,
+ "data_z0": 5120.0,
+ "size_m": 6144,
+ "res_m": 2.0,
+ "grid": 3072,
+ "sample_at": "Punkt (i, j) liegt bei x = data_x0 + (i + 0.5) * res_m, z = data_z0 + (j + 0.5) * res_m; Reihen von Nord nach Süd",
+ "y0_m": 520.0,
+ "y_span_m": 2048.0,
+ "height_encoding": "u16 LE, Welt-y = v / 65535 * y_span_m",
+ "water_res_m": 8.0,
+ "water_grid": 768,
+ "water_encoding": "u16 LE wie Höhe, 0 = kein Wasser",
+ "mask_bits": {
+  "0": "Wald",
+  "1": "Wasser/Flussbett",
+  "2": "Weg/Straße",
+  "3": "Fels/Geröll",
+  "4": "Stadt/Ruinen-Zone",
+  "5": "Gebäude-Grundriss",
+  "6": "Brücke",
+  "7": "frei"
+ },
+ "start": [
+  8457.0,
+  53.68,
+  7971.0
+ ],
+ "sources": [
+  {
+   "what": "Höhen",
+   "from": "Land Tirol, WCS Gelaendemodell_50cm_M28",
+   "license": "CC BY 4.0",
+   "credit": "Datenquelle: Land Tirol – data.tirol.gv.at"
+  },
+  {
+   "what": "Karten",
+   "from": "OpenStreetMap über Overpass",
+   "license": "ODbL 1.0",
+   "credit": "© OpenStreetMap contributors"
+  }
+ ],
+ "checks": [
+  {
+   "name": "keine NaN/NoData",
+   "ok": true,
+   "detail": "0 Lücken gefüllt, alle Werte endlich: True"
+  },
+  {
+   "name": "Höhenbereich realistisch",
+   "ok": true,
+   "detail": "min 560.1 m, max 1744.2 m"
+  },
+  {
+   "name": "Lage Inn bei der Innbrücke (tiefster Punkt im Umkreis 80 m)",
+   "ok": true,
+   "detail": "Welt (8204, 8195): 573 m, erwartet 568±15"
+  },
+  {
+   "name": "Lage Hungerburg (Punkt)",
+   "ok": true,
+   "detail": "Welt (8396, 6190): 871 m, erwartet 860±60"
+  },
+  {
+   "name": "Lage Bergisel-Gipfel (höchster Punkt im Umkreis 300 m)",
+   "ok": true,
+   "detail": "Welt (8725, 10378): 746 m, erwartet 746±40"
+  },
+  {
+   "name": "Nord oben (Nordkette höher als Süden)",
+   "ok": true,
+   "detail": "Nordrand Ø 1011 m, Südrand Ø 744 m"
+  },
+  {
+   "name": "Gefälle Inn (fällt nach Osten)",
+   "ok": true,
+   "detail": "-2.13 m/km über 6020 m, Wasser 574.9 → 563.2 m"
+  },
+  {
+   "name": "OSM-Inn liegt im Tal des Höhenmodells",
+   "ok": true,
+   "detail": "Linie Median 568.8 m, 150 m daneben 574.3 m, Linie über tiefstem Punkt im Umkreis 24 m: 0.05 m"
+  },
+  {
+   "name": "Gefälle Sill (fällt nach Norden)",
+   "ok": true,
+   "detail": "+10.64 m/km über 4112 m, Wasser 613.4 → 564.9 m"
+  },
+  {
+   "name": "OSM-Sill liegt im Tal des Höhenmodells",
+   "ok": true,
+   "detail": "Linie Median 581.7 m, 150 m daneben 583.4 m, Linie über tiefstem Punkt im Umkreis 24 m: 0.16 m"
+  },
+  {
+   "name": "Startpunkt trocken und flach",
+   "ok": true,
+   "detail": "Welt [8457.0, 53.68, 7971.0], Seehöhe 573.7 m, 80 m zum Wasser, Neigung 0.009, Stadtnähe False"
+  }
+ ],
+ "generated": "2026-12-03T23:12:50",
+ "sha256": {
+  "terrain_height.bin": "bf00b54ab7c55cdb0887a26e5ae36f818268ae307632ef0916b7f7b7b1651bc9",
+  "terrain_mask.bin": "e4dc779ef69d1c1cd936d4bf916ee7590565382697f3561c28aed647722ead08",
+  "water.bin": "495b2a6bd33be9cc7c512cc7e7cee01d6c262a05b88f6ddb5b168bf71a47bf3b",
+  "world_pois.json": "a527420946ac1027c4841024ade9f710a700623d2eef2676b8a3c8e69d17486b"
+ }
+}

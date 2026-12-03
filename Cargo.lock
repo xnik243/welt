@@ -1727,6 +1727,8 @@ dependencies = [
  "gltf",
  "image",
  "meshopt",
+ "miniz_oxide 0.8.9",
+ "serde_json",
  "welt-shared",
 ]
 
@@ -1746,6 +1748,7 @@ name = "welt-shared"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "miniz_oxide 0.8.9",
  "serde",
 ]
 

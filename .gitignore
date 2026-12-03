@@ -3,3 +3,5 @@
 *.db
 *.db-*
 /assets-roh
+/raw_data
+/.venv-geo
