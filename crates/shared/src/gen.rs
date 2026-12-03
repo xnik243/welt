@@ -1,6 +1,6 @@
 //! Gelände: echte Höhen aus den Geodaten (geo), dazu feines Rauschen aus dem Seed. Nur +, *, floor und sqrt: Browser (wasm) und Server rechnen bitgleich.
 //! Höhe je Spalte, daraus Dichte und Material je Zelle.
-use crate::geo::{self, BRUECKE, FELS, GEBAEUDE, WALD, WASSER, WEG};
+use crate::geo::{self, BRUECKE, FELS, GEBAEUDE, STADT, WALD, WASSER, WEG};
 use crate::vox::{mat, Key, Vox, CS, SLOPE, SURF, VOL, WY};
 
 pub(crate) fn hash(x: i32, z: i32, s: u32) -> u32 {
@@ -44,8 +44,6 @@ pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Kleinste halbe Brückenlänge in Metern.
-pub const RIVER_W: f32 = 8.0;
 /// Schneegrenze in Welt-Metern (Welt-y 0 = 520 m ü. A., also 1550 m ü. A.).
 pub const SNOW_Y: f32 = 1030.0;
 
@@ -71,16 +69,20 @@ pub fn forest(_seed: u32, x: f32, z: f32) -> f32 {
     geo::get().mask_frac(x, z, WALD)
 }
 
-/// Oberstes Material bei flachem Boden: Matsch am Fluss, Fels auf Geröll, Matsch auf Wegen, liegengebliebene Schneeflecken, Waldboden im Wald, sonst Gras.
-fn top(seed: u32, x: f32, z: f32, t: f32) -> u8 {
+/// Ab dieser Welt-Höhe (800 m ü. A.) bleiben Schneeflecken liegen; darunter (Stadt, Talboden) nur Matsch.
+const SNOW_PATCH_Y: f32 = 280.0;
+
+/// Oberstes Material bei flachem Boden: Matsch am Fluss, Fels auf Geröll, verwittertes Pflaster auf Stadtstraßen, Erde auf Wegen draußen,
+/// Schneeflecken erst in der Höhe, Waldboden im Wald, sonst Gras.
+fn top(seed: u32, x: f32, z: f32, t: f32, h: f32) -> u8 {
     let m = geo::get().mask_at(x, z);
     if t < 1.25 {
         mat::SAND
     } else if m & FELS != 0 {
         mat::ROCK
     } else if m & (WEG | BRUECKE) != 0 {
-        mat::DIRT
-    } else if fbm(x / 70.0, z / 70.0, seed ^ 0x5A0, 3) > 0.64 {
+        if m & STADT != 0 { mat::PAVE } else { mat::DIRT }
+    } else if h > SNOW_PATCH_Y && m & STADT == 0 && fbm(x / 70.0, z / 70.0, seed ^ 0x5A0, 3) > 0.64 + 0.2 * smooth(SNOW_PATCH_Y + 150.0, SNOW_PATCH_Y, h) {
         mat::SNOW
     } else if forest(seed, x, z) > 0.55 {
         mat::MOSS
@@ -130,7 +132,7 @@ impl Heights {
             let (x, z) = ((x0 + i % n) as f32, (z0 + i / n) as f32);
             let s = shape(seed, x, z);
             h.push(s.0);
-            tp.push(top(seed, x, z, s.2));
+            tp.push(top(seed, x, z, s.2, s.0));
         }
         Heights { x0, z0, n, h, top: tp }
     }
@@ -209,16 +211,12 @@ pub fn overlay(f: &mut [Vox], base: Key, k: Key, data: &[Vox]) {
     }
 }
 
-/// Das erste Tal rund um den Startort: Lagerfeuer, Brücke über den Fluss, Steinkreis, Ruine.
+/// Start-Lichtung: Startort aus der Pipeline (Wiese im Hofgarten), Herdfeuer daneben auf flachem, freiem Boden.
+/// Die übrigen Orte (Brücken, Wahrzeichen, Ruinen) kommen aus echten Daten (`innsbruck`).
 #[derive(Clone, Copy, Debug)]
 pub struct Valley {
     pub spawn: [f32; 3],
     pub camp: [f32; 3],
-    pub circle: [f32; 3],
-    pub ruin: [f32; 3],
-    /// Brückenmitte (x, Spiegel, z) und Richtung über den Fluss (x, z) samt halber Länge.
-    pub bridge: [f32; 3],
-    pub bridge_dir: [f32; 3],
 }
 
 fn slope2(seed: u32, x: f32, z: f32) -> f32 {
@@ -245,39 +243,14 @@ fn ring_best(c: [f32; 3], r0: f32, r1: f32, cost: impl Fn(f32, f32) -> f32) -> [
 }
 
 impl Valley {
-    /// Startort aus der Pipeline (Wiese im Hofgarten); die Orte des Tals ringsum, nicht auf Wegen, Häusern oder im Wasser.
+    /// Der Server liest nur `spawn` (ohne Trigonometrie, also bitgleich); das Feuer rechnet nur der Browser.
     pub fn new(seed: u32) -> Valley {
         let g = geo::get();
         let s = g.start;
         let spawn = [s[0], height(seed, s[0], s[2]) + 1.0, s[2]];
         let bad = |x: f32, z: f32| if g.mask_at(x, z) & (WEG | GEBAEUDE | WASSER | BRUECKE) != 0 { 999.0 } else { 0.0 };
-        let at = |p: [f32; 2]| [p[0], height(seed, p[0], p[1]), p[1]];
-        let camp = at(ring_best(spawn, 6.0, 12.0, |x, z| slope2(seed, x, z) + bad(x, z)));
-        let circle = at(ring_best(spawn, 80.0, 260.0, |x, z| slope2(seed, x, z) * 25.0 - height(seed, x, z) + bad(x, z)));
-        let ruin = at(ring_best(spawn, 90.0, 280.0, |x, z| slope2(seed, x, z) * 30.0 + (forest(seed, x, z) - 0.57).abs() * 80.0 + if shape(seed, x, z).2 < 4.0 { 99.0 } else { 0.0 } + bad(x, z)));
-        // Brücke: nächstes Wasser, dann die kürzeste Querung unter 16 Richtungen, Mitte zwischen die Ufer
-        let b0 = ring_best(spawn, 20.0, 400.0, |x, z| shape(seed, x, z).2 * 40.0 + ((x - spawn[0]).powi(2) + (z - spawn[2]).powi(2)).sqrt() * 0.05);
-        let wet = |x: f32, z: f32| shape(seed, x, z).2 < 1.4;
-        let mut best = (f32::MAX, b0, [1.0f32, 0.0]);
-        for a in 0..16 {
-            let w = a as f32 * 0.19635;
-            let (dx, dz) = (w.cos(), w.sin());
-            let reach = |sg: f32| {
-                let mut r = 0.0;
-                while r < 140.0 && wet(b0[0] + dx * r * sg, b0[1] + dz * r * sg) {
-                    r += 1.0;
-                }
-                r
-            };
-            let (p, q) = (reach(1.0), reach(-1.0));
-            if p + q < best.0 {
-                best = (p + q, [b0[0] + dx * (p - q) * 0.5, b0[1] + dz * (p - q) * 0.5], [dx, dz]);
-            }
-        }
-        let (b, [dx, dz]) = (best.1, best.2);
-        let half = (best.0 * 0.5).clamp(RIVER_W, 70.0);
-        let wl = shape(seed, b[0], b[1]).1;
-        Valley { spawn, camp, circle, ruin, bridge: [b[0], wl, b[1]], bridge_dir: [dx, dz, half + 1.5] }
+        let c = ring_best(spawn, 6.0, 12.0, |x, z| slope2(seed, x, z) + bad(x, z));
+        Valley { spawn, camp: [c[0], height(seed, c[0], c[1]), c[1]] }
     }
 }
 
@@ -314,7 +287,7 @@ mod tests {
             assert!((30.0..1300.0).contains(&h), "{h}");
         }
         let v = Valley::new(20261203);
-        assert!(shape(20261203, v.bridge[0], v.bridge[2]).2 < 0.5, "{v:?}");
+        assert!(geo::get().mask_at(v.camp[0], v.camp[2]) & (WEG | WASSER) == 0, "{v:?}");
         let hs = Heights::new(1, k[0] * CS, k[2] * CS, 36);
         let (lo, hi) = hs.layers();
         assert!(lo <= hi && hi < WY);

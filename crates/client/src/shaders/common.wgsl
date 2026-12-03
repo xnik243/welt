@@ -18,6 +18,7 @@ struct Env {
   wx: vec4<f32>,         // x Wetter 0 Klar, 1 Sommerregen, 2 Schneefall, 3 Kirschblüten, y Stärke 0..1
   post: vec4<f32>,       // x Filter 0 Standard, 1 Retro-Pixel, 2 Goldene Stunde, 3 Kino-Kontrast, y Brennweite in Blöcken (0 = aus)
   fog: vec4<f32>,        // x Höhennebel-Dichte je m am Boden, y Bodenhöhe, z Abnahme je m, w Look 0 = B (Texturen), 1 = A (stilisiert)
+  lod: vec4<f32>,        // x Impostor-Abstand, y Überblendbreite, z Fernsicht innen (Voxel-Rand), w Fernsicht-Ende
   lpos: array<vec4<f32>, 32>, // xyz Ort, w Reichweite
   lcol: array<vec4<f32>, 32>, // rgb Farbe × Stärke, w frei
 };
@@ -50,6 +51,13 @@ fn noise3(p: vec3<f32>) -> f32 {
   let a = mix(mix(h3(i), h3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x), mix(h3(i + vec3<f32>(0.0, 1.0, 0.0)), h3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
   let b = mix(mix(h3(i + vec3<f32>(0.0, 0.0, 1.0)), h3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(h3(i + vec3<f32>(0.0, 1.0, 1.0)), h3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
   return mix(a, b, u.z);
+}
+
+// geordnetes 4×4-Raster 0..1 für Überblenden ohne Alpha (Modell ↔ Impostor)
+fn bayer(p: vec2<f32>) -> f32 {
+  let q = vec2<u32>(p) & vec2<u32>(3u);
+  var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+  return (m[q.y * 4u + q.x] + 0.5) / 16.0;
 }
 
 fn to_lin(c: vec3<f32>) -> vec3<f32> {

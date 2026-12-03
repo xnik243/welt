@@ -5,7 +5,7 @@ struct TO {
   @location(0) wp: vec3<f32>,
   @location(1) n: vec3<f32>,
   @location(2) w0: vec4<f32>, // Anteile Gras, Erde, Fels, Matsch
-  @location(3) w1: vec2<f32>, // Anteile Schnee, Waldboden
+  @location(3) w1: vec3<f32>, // Anteile Schnee, Waldboden, Pflaster
 };
 
 // Gegenstück zu welt_shared::mesh::oct
@@ -26,8 +26,8 @@ fn tpos(p0: u32, p1: u32, org: vec3<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_t(@location(0) p0: u32, @location(1) p1: u32, @location(2) m: u32, @location(3) org: vec3<f32>) -> TO {
-  // Materialien (welt_shared::vox::mat): 1 Gras, 2 Erde, 3 Fels, 4 Matsch/Sand, 5 Schnee, 6 Waldboden; Luft zählt als Erde
-  var k = min(m, 6u);
+  // Materialien (welt_shared::vox::mat): 1 Gras, 2 Erde, 3 Fels, 4 Matsch/Sand, 5 Schnee, 6 Waldboden, 7 Pflaster; Luft zählt als Erde
+  var k = min(m, 7u);
   if k == 0u { k = 2u; }
   let p = tpos(p0, p1, org);
   var o: TO;
@@ -35,7 +35,7 @@ fn vs_t(@location(0) p0: u32, @location(1) p1: u32, @location(2) m: u32, @locati
   o.wp = p;
   o.n = oct_dec(p1 >> 16u);
   o.w0 = vec4<f32>(f32(k == 1u), f32(k == 2u), f32(k == 3u), f32(k == 4u));
-  o.w1 = vec2<f32>(f32(k == 5u), f32(k == 6u));
+  o.w1 = vec3<f32>(f32(k == 5u), f32(k == 6u), f32(k == 7u));
   return o;
 }
 
@@ -44,23 +44,35 @@ fn vs_t_shadow(@location(0) p0: u32, @location(1) p1: u32, @location(2) m: u32, 
   return g.lvp * vec4<f32>(tpos(p0, p1, org), 1.0);
 }
 
-// Look A: stilisierte Farben (sRGB) je Material: nasses dunkles Gras, Erde, kalter Fels, Matsch, schmutziger Schnee, Waldboden
+// Look A: stilisierte Farben (sRGB) je Material: nasses dunkles Gras, Erde, kalter Fels, Matsch, schmutziger Schnee, Waldboden, Pflaster
 fn pal_a(k: u32) -> vec3<f32> {
-  var p = array<vec3<f32>, 6>(vec3<f32>(0.27, 0.31, 0.21), vec3<f32>(0.25, 0.21, 0.17), vec3<f32>(0.38, 0.39, 0.41),
-    vec3<f32>(0.29, 0.26, 0.22), vec3<f32>(0.60, 0.61, 0.63), vec3<f32>(0.21, 0.20, 0.15));
+  var p = array<vec3<f32>, 7>(vec3<f32>(0.27, 0.31, 0.21), vec3<f32>(0.25, 0.21, 0.17), vec3<f32>(0.38, 0.39, 0.41),
+    vec3<f32>(0.29, 0.26, 0.22), vec3<f32>(0.60, 0.61, 0.63), vec3<f32>(0.21, 0.20, 0.15), vec3<f32>(0.33, 0.33, 0.34));
   return p[k];
+}
+
+// Verwittertes Pflaster: versetzte Reihen, dunkle Fugen, jeder Stein etwas anders, stellenweise ausgebrochen (x Helligkeit, y Höhe)
+fn cobble(p: vec2<f32>) -> vec2<f32> {
+  var q = p / vec2<f32>(0.5, 0.3);
+  q.x = q.x + 0.5 * floor(q.y);
+  let id = floor(q);
+  let f = abs(fract(q) - 0.5) * 2.0;
+  let joint = smoothstep(0.7, 0.95, max(f.x, f.y));
+  let v = h2(id);
+  let gone = step(0.93, h2(id + 17.0));
+  return vec2<f32>(mix(0.75 + 0.4 * v, 0.3, max(joint, gone * 0.7)), mix(0.9, 0.15, max(joint, gone)));
 }
 
 @fragment
 fn fs_t(i: TO) -> @location(0) vec4<f32> {
   let ng = normalize(i.n);
-  var ws = array<f32, 6>(i.w0.x, i.w0.y, i.w0.z, i.w0.w, i.w1.x, i.w1.y);
-  // Rauheit je Material: Matsch und Schnee nass glänzend
-  var rough = array<f32, 6>(0.9, 0.92, 0.75, 0.42, 0.5, 0.9);
-  // Kachelgröße in m und Stimmung je Material (Tönung, Sättigung)
-  var tile = array<f32, 6>(2.5, 3.0, 7.0, 3.0, 4.0, 3.0);
-  var tint = array<vec4<f32>, 6>(vec4<f32>(0.72, 0.8, 0.66, 0.5), vec4<f32>(0.46, 0.43, 0.4, 0.75), vec4<f32>(0.82, 0.86, 0.9, 0.7),
-    vec4<f32>(0.72, 0.7, 0.66, 0.8), vec4<f32>(1.25, 1.28, 1.33, 0.6), vec4<f32>(0.7, 0.7, 0.62, 0.65));
+  var ws = array<f32, 7>(i.w0.x, i.w0.y, i.w0.z, i.w0.w, i.w1.x, i.w1.y, i.w1.z);
+  // Rauheit je Material: Matsch, Schnee und Pflaster nass glänzend
+  var rough = array<f32, 7>(0.9, 0.92, 0.75, 0.42, 0.5, 0.9, 0.55);
+  // Kachelgröße in m und Stimmung je Material (Tönung, Sättigung); Pflaster nimmt die Fels-Textur (Lage 2)
+  var tile = array<f32, 7>(2.5, 3.0, 7.0, 3.0, 4.0, 3.0, 2.0);
+  var tint = array<vec4<f32>, 7>(vec4<f32>(0.72, 0.8, 0.66, 0.5), vec4<f32>(0.46, 0.43, 0.4, 0.75), vec4<f32>(0.82, 0.86, 0.9, 0.7),
+    vec4<f32>(0.72, 0.7, 0.66, 0.8), vec4<f32>(1.25, 1.28, 1.33, 0.6), vec4<f32>(0.7, 0.7, 0.62, 0.65), vec4<f32>(0.62, 0.63, 0.66, 0.5));
   let macro_v = 0.8 + 0.28 * noise3(i.wp * 0.045) + 0.12 * noise3(i.wp * 0.21);
   var alb = vec3<f32>(0.0);
   var nn = vec3<f32>(0.0);
@@ -68,7 +80,7 @@ fn fs_t(i: TO) -> @location(0) vec4<f32> {
   var wsum = 0.0;
   if g.fog.w > 0.5 {
     // Look A: Farbe + Rauschen, flache Normale
-    for (var k = 0u; k < 6u; k = k + 1u) {
+    for (var k = 0u; k < 7u; k = k + 1u) {
       alb = alb + to_lin(pal_a(k)) * ws[k];
       r = r + rough[k] * ws[k];
     }
@@ -81,35 +93,41 @@ fn fs_t(i: TO) -> @location(0) vec4<f32> {
     bw = bw / (bw.x + bw.y + bw.z);
     let dx = dpdx(i.wp);
     let dy = dpdy(i.wp);
-    for (var k = 0u; k < 6u; k = k + 1u) {
+    for (var k = 0u; k < 7u; k = k + 1u) {
       if ws[k] < 0.01 { continue; }
       let sc = 1.0 / tile[k];
+      let ly = select(k, 2u, k == 6u);
       var c = vec3<f32>(0.0);
       var h = 0.0;
       var n = vec3<f32>(0.0);
       if bw.x > 0.02 {
-        let a = textureSampleGrad(t_boden, s_rep, i.wp.zy * sc, k, dx.zy * sc, dy.zy * sc);
-        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.zy * sc, k, dx.zy * sc, dy.zy * sc);
+        let a = textureSampleGrad(t_boden, s_rep, i.wp.zy * sc, ly, dx.zy * sc, dy.zy * sc);
+        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.zy * sc, ly, dx.zy * sc, dy.zy * sc);
         let t = vec3<f32>(b.xy * 2.0 - 1.0, 1.0);
         c = c + a.rgb * bw.x; h = h + b.z * bw.x;
         n = n + vec3<f32>(abs(t.z) * ng.x, t.y + ng.y, t.x + ng.z) * bw.x;
       }
       if bw.y > 0.02 {
-        let a = textureSampleGrad(t_boden, s_rep, i.wp.xz * sc, k, dx.xz * sc, dy.xz * sc);
-        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.xz * sc, k, dx.xz * sc, dy.xz * sc);
+        let a = textureSampleGrad(t_boden, s_rep, i.wp.xz * sc, ly, dx.xz * sc, dy.xz * sc);
+        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.xz * sc, ly, dx.xz * sc, dy.xz * sc);
         let t = vec3<f32>(b.xy * 2.0 - 1.0, 1.0);
         c = c + a.rgb * bw.y; h = h + b.z * bw.y;
         n = n + vec3<f32>(t.x + ng.x, abs(t.z) * ng.y, t.y + ng.z) * bw.y;
       }
       if bw.z > 0.02 {
-        let a = textureSampleGrad(t_boden, s_rep, i.wp.xy * sc, k, dx.xy * sc, dy.xy * sc);
-        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.xy * sc, k, dx.xy * sc, dy.xy * sc);
+        let a = textureSampleGrad(t_boden, s_rep, i.wp.xy * sc, ly, dx.xy * sc, dy.xy * sc);
+        let b = textureSampleGrad(t_bnorm, s_rep, i.wp.xy * sc, ly, dx.xy * sc, dy.xy * sc);
         let t = vec3<f32>(b.xy * 2.0 - 1.0, 1.0);
         c = c + a.rgb * bw.z; h = h + b.z * bw.z;
         n = n + vec3<f32>(t.x + ng.x, t.y + ng.y, abs(t.z) * ng.z) * bw.z;
       }
       let tn = tint[k];
       c = mix(vec3<f32>(luma(c)), c, tn.w) * tn.rgb;
+      if k == 6u {
+        let cb = cobble(i.wp.xz);
+        c = c * cb.x;
+        h = h * cb.y + 0.1;
+      }
       let w = ws[k] * pow(0.08 + h, 3.0);
       alb = alb + c * w;
       nn = nn + n * w;
@@ -133,6 +151,7 @@ struct PO {
   @location(2) uv: vec2<f32>,
   @location(3) col: vec4<f32>, // rgb Farbe × Tönung, a Verdeckung
   @location(4) @interpolate(flat) layer: u32, // Lage | 2 << 8 = Fels aus den Bodentexturen
+  @location(5) @interpolate(flat) fade: f32,  // Bäume: Ausblenden zum Impostor 0..1 (Raster-Dither)
 };
 
 fn yrot(p: vec3<f32>, a: f32) -> vec3<f32> {
@@ -194,6 +213,8 @@ fn vsp(v: PIn) -> PO {
   if v.x.y == 1u || v.x.z > 0u { c = mix(c, c * vec3<f32>(1.25, 0.95, 0.55), tn * tn * 0.8) * (0.8 + 0.3 * tn); }
   let k = f32(v.x.z) / 255.0;
   o.col = vec4<f32>(c, select(1.0, 0.45 + 0.55 * sqrt(k), v.x.z > 0u));
+  // Bäume (Modelle 0..19) gehen ab g.lod.x in den Impostor über
+  o.fade = select(0.0, smoothstep(g.lod.x - g.lod.y, g.lod.x + g.lod.y, distance(v.ip.xyz, g.cam.xyz)), (v.im & 0xFFFFu) < 20u);
   return o;
 }
 
@@ -217,6 +238,7 @@ fn plant_shade(i: PO, a: vec4<f32>, front: bool, leaf: bool) -> vec4<f32> {
 
 @fragment
 fn fsp(i: PO, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+  if bayer(i.pos.xy) < i.fade { discard; }
   let a = textureSample(t_pfl, s_rep, i.uv, i.layer & 255u);
   let r = textureSample(t_boden, s_rep, i.uv, 2u);
   return plant_shade(i, select(a, r * vec4<f32>(0.9, 0.92, 0.95, 1.0), (i.layer >> 8u) == 2u), ff, false);
@@ -234,6 +256,7 @@ fn leaf_alpha(uv: vec2<f32>, layer: u32) -> vec4<f32> {
 
 @fragment
 fn fsp_leaf(i: PO, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+  if bayer(i.pos.xy) < i.fade { discard; }
   let a = leaf_alpha(i.uv, i.layer & 255u);
   if a.a < 0.5 { discard; }
   return plant_shade(i, a, ff, true);

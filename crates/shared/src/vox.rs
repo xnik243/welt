@@ -26,6 +26,8 @@ pub mod mat {
     pub const SNOW: u8 = 5;
     /// Waldboden (Erde, Laub, Moos)
     pub const MOSS: u8 = 6;
+    /// verwittertes Pflaster (Stadtstraßen, Brücken in der Stadt)
+    pub const PAVE: u8 = 7;
 }
 
 #[inline]

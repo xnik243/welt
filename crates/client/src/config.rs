@@ -1,0 +1,49 @@
+//! Zentrale Stellschrauben für Darstellung, LOD und Sichtkegel je Qualitätsstufe (0 Eco, 1 Hoch, 2 Ultra, 3 Extrem).
+//! Ein: Stufe. Aus: `RenderLodConfig` je Stufe und globale Konstanten (Kamera, Sichtkegel-Rand, Schatten, Nebel).
+//! Tuning: NUR hier ändern (Sichtweiten, Impostor-Schwelle, Fernsicht, Nebelkurve); alle Module lesen von hier.
+//! Leistung: reine Konstanten. Faustregel: Sichtweite (`radius`) kostet CPU (Meshing) und GPU, `imp_dist` GPU (Dreiecke), `far_dist` fast nichts.
+
+/// Einstellungen einer Qualitätsstufe.
+pub struct RenderLodConfig {
+    /// Sichtweite der Voxel-Chunks in Chunks (32 m).
+    pub radius: i32,
+    /// Faktor auf die Sichtweite von Kleinzeug (Gras, Kraut, Kiesel).
+    pub small_q: f32,
+    /// Ab hier (m) zeichnen Bäume als Impostor statt als Modell; Überblendbreite (m) zu beiden Seiten.
+    pub imp_dist: f32,
+    pub imp_fade: f32,
+    /// Fernsicht-Gelände bis (m); dahinter nur Nebel und Himmel.
+    pub far_dist: f32,
+}
+
+pub const TIERS: [RenderLodConfig; 4] = [
+    RenderLodConfig { radius: 8, small_q: 0.5, imp_dist: 90.0, imp_fade: 12.0, far_dist: 2600.0 },
+    RenderLodConfig { radius: 12, small_q: 0.75, imp_dist: 140.0, imp_fade: 16.0, far_dist: 3500.0 },
+    RenderLodConfig { radius: 16, small_q: 1.0, imp_dist: 190.0, imp_fade: 20.0, far_dist: 5000.0 },
+    RenderLodConfig { radius: 20, small_q: 1.3, imp_dist: 240.0, imp_fade: 24.0, far_dist: 7000.0 },
+];
+
+pub fn tier(t: u8) -> &'static RenderLodConfig {
+    &TIERS[t.min(3) as usize]
+}
+
+/// Senkrechter Bildwinkel (Grad) und Nahebene (m) der Kamera.
+pub const FOV_Y_DEG: f32 = 70.0;
+pub const NEAR: f32 = 0.12;
+
+/// Sichtkegel-Rand (Radiant): so weit darf der Blick wandern, bevor die Pflanzenliste neu gebaut werden muss.
+pub const CULL_MARGIN: f32 = 0.30;
+/// Spalten näher als das (m) kommen immer in die Liste: Schattenwerfer hinter und neben der Kamera.
+pub const CULL_ALWAYS: f32 = 100.0;
+/// Pflanzenliste neu bauen ab dieser Bewegung (m).
+pub const REBUILD_MOVE: f32 = 6.0;
+/// Aufschlag auf die Spalten-Hüllkörper: Überhang (Kronen, Gebäude über die Spalte hinaus) und Höhe (Bäume, Türme).
+pub const COL_PAD_XZ: f32 = 32.0;
+pub const COL_PAD_Y: f32 = 70.0;
+
+/// Halbe Breite der Schatten-Kaskaden in m (nah, fern); Schatten bleiben auf Nah- und Mittelbereich.
+pub const SHADOW_R: [f32; 2] = [40.0, 220.0];
+/// Pflanzen werfen nur bis hierher Schatten (nahe, ferne Kaskade); Rand für 6 m Bewegung und lange Abendschatten.
+pub const SH_BAND: [f32; 2] = [100.0, 300.0];
+/// Kleinzeug (Gras, Kraut) höchstens so weit (m), mal `small_q`.
+pub const SMALL_MAX: f32 = 55.0 * 1.3;

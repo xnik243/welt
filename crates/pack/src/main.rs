@@ -336,7 +336,7 @@ fn main() {
         // (Anteil deckend, grob vereinfachen, Anteil Blattkarten, Vergrößerung der Karten)
         let lods: [(f32, bool, f32, f32); 3] = match model.art {
             Art::Baum if model.name.starts_with("Dead") => [(1.0, false, 1.0, 1.0), (0.35, true, 1.0, 1.0), (0.06, true, 1.0, 1.0)],
-            // ponytail: ferne Bäume als ausgedünnte Blattkarten; echte Impostor (Billboard-Atlas) erst, wenn die Sichtweite in Phase 3 wächst
+            // LOD 2 nur bis zur Impostor-Schwelle (client config.rs imp_dist), dahinter Billboard-Impostor (tree_impostors.rs)
             Art::Baum => [(1.0, false, 1.0, 1.0), (0.3, true, 0.6, 1.3), (0.06, true, 0.38, 1.75)],
             Art::Busch => [(1.0, false, 1.0, 1.0), (0.4, true, 0.55, 1.35), (0.15, true, 0.25, 2.0)],
             Art::Stein => [(1.0, false, 1.0, 1.0), (0.4, false, 1.0, 1.0), (0.12, true, 1.0, 1.0)],

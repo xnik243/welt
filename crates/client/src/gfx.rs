@@ -35,12 +35,13 @@ pub struct Env {
     pub wx: [f32; 4],                // x Wetter 0 Klar, 1 Regen, 2 Schnee, 3 Kirschblüten, y Stärke 0..1
     pub post: [f32; 4],              // x Filter 0 Standard, 1 Retro-Pixel, 2 Goldene Stunde, 3 Kino-Kontrast, y Brennweite in Blöcken (0 = aus)
     pub fog: [f32; 4],               // x Höhennebel-Dichte je m am Boden, y Bodenhöhe, z Abnahme je m, w Look 0 = B (Texturen), 1 = A (stilisiert)
+    pub lod: [f32; 4],               // x Impostor-Abstand, y Überblendbreite, z Fernsicht innen (Voxel-Rand), w Fernsicht-Ende
     pub lpos: [[f32; 4]; MAX_LIGHTS], // xyz Ort, w Reichweite
     pub lcol: [[f32; 4]; MAX_LIGHTS], // rgb Farbe × Stärke
 }
 
-// Belegung muss zu `struct Env` in shaders/common.wgsl passen: 4 Matrizen + 14 Vektoren + 2 × 32 Lichter
-const _: () = assert!(std::mem::size_of::<Env>() == 4 * 64 + 14 * 16 + 2 * MAX_LIGHTS * 16);
+// Belegung muss zu `struct Env` in shaders/common.wgsl passen: 4 Matrizen + 15 Vektoren + 2 × 32 Lichter
+const _: () = assert!(std::mem::size_of::<Env>() == 4 * 64 + 15 * 16 + 2 * MAX_LIGHTS * 16);
 
 /// Wetter-Partikel: Instanzen je Bild, ohne Vertex-Puffer (alles aus Indizes im Shader).
 pub const WX_PARTICLES: u32 = 2048;
@@ -74,6 +75,7 @@ const COMMON: &str = include_str!("shaders/common.wgsl");
 const SCENE: &str = include_str!("shaders/scene.wgsl");
 const DOWN: &str = include_str!("shaders/down.wgsl");
 const FINAL: &str = include_str!("shaders/final.wgsl");
+const IMPOSTOR: &str = include_str!("shaders/impostor.wgsl");
 
 /// Offscreen-Ziele einer Stufe und Größe samt Bindungen.
 struct PostProcessTargets {
@@ -104,10 +106,13 @@ struct Pipes {
     leaf: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
     fire: wgpu::RenderPipeline,
+    imp: wgpu::RenderPipeline,
 }
 
-/// Ein Modell aus modelle.bin: Art und je LOD (erster Index, deckende, maskierte Indizes).
+/// Ein Modell aus modelle.bin: Höhe und Radius (m, Faktor 1), Art und je LOD (erster Index, deckende, maskierte Indizes).
 pub struct ModelInfo {
+    pub h: f32,
+    pub r: f32,
     pub art: u32,
     pub lods: [[u32; 3]; 3],
 }
@@ -129,6 +134,7 @@ struct Plants {
     inst: Option<wgpu::Buffer>,
     inst_cap: u64,
     draws: Vec<PlantDraw>,
+    imp: (u32, u32),
 }
 
 pub struct Gfx {
@@ -175,6 +181,8 @@ pub struct Gfx {
     ts: Option<Ts>,
     /// GPU-Zeit je Bild in ms (geglättet), 0 ohne timestamp-query.
     pub gpu_ms: f32,
+    /// Draw-Calls im letzten Bild (alle Durchgänge).
+    pub calls: u32,
     pub webgpu: bool,
     pub srgb: bool,
     pub adapter_name: String,
@@ -267,7 +275,7 @@ impl Gfx {
         let (hdr_fmt, hdr8) = if ok16 { (wgpu::TextureFormat::Rgba16Float, false) } else { (wgpu::TextureFormat::Rgba8Unorm, true) };
 
         let module = |src: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(format!("{COMMON}\n{src}").into()) });
-        let (m_scene, m_down, m_final) = (module(SCENE), module(DOWN), module(FINAL));
+        let (m_scene, m_down, m_final) = (module(&format!("{SCENE}\n{IMPOSTOR}")), module(DOWN), module(FINAL));
         let env = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<Env>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fr = wgpu::ShaderStages::FRAGMENT;
@@ -334,6 +342,7 @@ impl Gfx {
             leaf: pipe(&m_scene, &l_main, "vsp", "fsp_leaf", &plants, Some(fmt), rep, ds(true, less, nb), None),
             water: pipe(&m_scene, &l_main, "vsw", "fsw", &water, Some(fmt), Some(wgpu::BlendState::ALPHA_BLENDING), ds(false, less, nb), None),
             fire: pipe(&m_scene, &l_main, "vs_fire", "fs_fire", &[], Some(fmt), Some(add), ds(false, less, nb), None),
+            imp: crate::tree_impostors::pipeline(&device, &m_scene, &l_main, fmt, ds(true, less, nb).unwrap()),
         };
         let direct = scene_pipes(format);
         let hdr = scene_pipes(hdr_fmt);
@@ -424,7 +433,7 @@ impl Gfx {
             surface, device, queue, config, direct, hdr, sh_solid, sh_inst, sh_plant, sh_leaf, bgl_sh, env_sh, bind_env1, samp_rep,
             arr: [None, None, None], dummy_arr, plants: None, models: Vec::new(), water: None, water_cap: 0, water_quads: 0, p_down, p_bright, p_blur, p_final,
             bgl_main, bgl_two, bgl_post, bind_env, samp_lin, samp_cmp, env, t, idx, cube, inst,
-            hdr_fmt, hdr8, tier: 0, ts, gpu_ms: 0.0, webgpu, srgb: format.is_srgb(), adapter_name,
+            hdr_fmt, hdr8, tier: 0, ts, gpu_ms: 0.0, calls: 0, webgpu, srgb: format.is_srgb(), adapter_name,
         })
     }
 
@@ -543,7 +552,7 @@ impl Gfx {
         for m in 0..n {
             let o = 7 + m * 12;
             let lods = [0, 1, 2].map(|l| [0, 1, 2].map(|k| u(o + 3 + l * 3 + k).unwrap_or(0)));
-            models.push(ModelInfo { art: u(o + 2)?, lods });
+            models.push(ModelInfo { h: f32::from_bits(u(o)?), r: f32::from_bits(u(o + 1)?), art: u(o + 2)?, lods });
         }
         let vo = (7 + n * 12) * 4;
         let io = vo + nv * 32;
@@ -551,15 +560,16 @@ impl Gfx {
             return Err("modelle.bin unvollständig".into());
         }
         let mk = |data: &[u8], usage| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage });
-        self.plants = Some(Plants { vbuf: mk(&b[vo..io], wgpu::BufferUsages::VERTEX), ibuf: mk(&b[io..io + ni * 4], wgpu::BufferUsages::INDEX), inst: None, inst_cap: 0, draws: Vec::new() });
+        self.plants = Some(Plants { vbuf: mk(&b[vo..io], wgpu::BufferUsages::VERTEX), ibuf: mk(&b[io..io + ni * 4], wgpu::BufferUsages::INDEX), inst: None, inst_cap: 0, draws: Vec::new(), imp: (0, 0) });
         self.models = models;
         Ok((layers, n_jpg, size))
     }
 
-    /// Pflanzen-Instanzen (je 32 Bytes) und die Zeichenaufrufe darüber.
-    pub fn set_plants(&mut self, inst: &[u8], draws: &[PlantDraw]) {
+    /// Pflanzen-Instanzen (je 32 Bytes), die Zeichenaufrufe darüber und der Bereich der Baum-Impostor.
+    pub fn set_plants(&mut self, inst: &[u8], draws: &[PlantDraw], imp: (u32, u32)) {
         let Some(p) = &mut self.plants else { return };
         p.draws.clear();
+        p.imp = imp;
         if inst.is_empty() {
             return;
         }
@@ -637,6 +647,7 @@ impl Gfx {
         let wx = wx_on(&e.wx);
         let fire = e.gnd[3] >= 1.0;
         let mut quads = 0;
+        let mut calls = 0;
         let t = &self.t;
         let mut enc = self.device.create_command_encoder(&Default::default());
         if tier == 0 {
@@ -647,8 +658,8 @@ impl Gfx {
             rp.draw(0..3, 0..1);
             rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
             rp.set_pipeline(&self.direct.solid);
-            quads += draw_terrain(&mut rp, chunks, visible);
-            self.draw_scene_extra(&mut rp, &self.direct, n, fire);
+            quads += draw_terrain(&mut rp, chunks, visible, &mut calls);
+            calls += self.draw_scene_extra(&mut rp, &self.direct, n, fire);
             if wx {
                 rp.set_pipeline(&self.direct.wx);
                 rp.draw(0..6, 0..WX_PARTICLES);
@@ -663,12 +674,12 @@ impl Gfx {
                     rp.set_bind_group(0, if c == 0 { &self.bind_env } else { &self.bind_env1 }, &[]);
                     rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
                     rp.set_pipeline(&self.sh_solid);
-                    draw_terrain(&mut rp, chunks, shadow_vis[c]);
+                    draw_terrain(&mut rp, chunks, shadow_vis[c], &mut calls);
                     rp.set_pipeline(&self.sh_inst);
-                    draw_inst(&mut rp, &self.cube, &self.inst, n);
+                    calls += draw_inst(&mut rp, &self.cube, &self.inst, n);
                     if let Some(p) = &self.plants {
                         rp.set_bind_group(0, &t.bind_sh[c], &[]);
-                        draw_plants(&mut rp, p, &self.models, &self.sh_plant, &self.sh_leaf, Some(c as u8));
+                        calls += draw_plants(&mut rp, p, &self.models, &self.sh_plant, &self.sh_leaf, Some(c as u8));
                     }
                 }
             }
@@ -680,8 +691,8 @@ impl Gfx {
                 rp.draw(0..3, 0..1);
                 rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
                 rp.set_pipeline(&self.hdr.solid);
-                quads += draw_terrain(&mut rp, chunks, visible);
-                self.draw_scene_extra(&mut rp, &self.hdr, n, fire);
+                quads += draw_terrain(&mut rp, chunks, visible, &mut calls);
+                calls += self.draw_scene_extra(&mut rp, &self.hdr, n, fire);
                 if wx {
                     rp.set_pipeline(&self.hdr.wx);
                     rp.draw(0..6, 0..WX_PARTICLES);
@@ -705,29 +716,37 @@ impl Gfx {
             ts.read.slice(..).map_async(wgpu::MapMode::Read, move |r| s.store(if r.is_ok() { 2 } else { 0 }, Ordering::Release));
         }
         frame.present();
+        self.calls = calls + if tier == 0 { 2 } else { 6 };
         quads
     }
 }
 
 impl Gfx {
-    /// Nach dem Gelände: Pflanzen, Würfel-Instanzen, Wasser (durchsichtig, zuletzt).
-    fn draw_scene_extra(&self, rp: &mut wgpu::RenderPass<'_>, p: &Pipes, n: usize, fire: bool) {
+    /// Nach dem Gelände: Pflanzen, Baum-Impostor, Würfel-Instanzen, Wasser (durchsichtig, zuletzt). Rückgabe: Draw-Calls.
+    fn draw_scene_extra(&self, rp: &mut wgpu::RenderPass<'_>, p: &Pipes, n: usize, fire: bool) -> u32 {
+        let mut calls = 0;
         if let Some(pl) = &self.plants {
-            draw_plants(rp, pl, &self.models, &p.plant, &p.leaf, None);
+            calls += draw_plants(rp, pl, &self.models, &p.plant, &p.leaf, None);
+            if let Some(inst) = &pl.inst {
+                calls += crate::tree_impostors::draw(rp, &p.imp, inst, pl.imp);
+            }
         }
         rp.set_index_buffer(self.idx.slice(..), wgpu::IndexFormat::Uint32);
         rp.set_pipeline(&p.inst);
-        draw_inst(rp, &self.cube, &self.inst, n);
+        calls += draw_inst(rp, &self.cube, &self.inst, n);
         if let (Some(w), true) = (&self.water, self.water_quads > 0) {
             rp.set_pipeline(&p.water);
             rp.set_vertex_buffer(0, w.slice(..self.water_quads as u64 * WATER_QUAD_BYTES));
             rp.draw_indexed(0..self.water_quads * 6, 0, 0..1);
+            calls += 1;
         }
         if fire {
             // 6 Flammenzungen + 40 Funken
             rp.set_pipeline(&p.fire);
             rp.draw(0..6, 0..46);
+            calls += 1;
         }
+        calls
     }
 }
 
@@ -737,11 +756,12 @@ const ART_KLEIN: u32 = 2;
 const ART_KIESEL: u32 = 5;
 
 /// Pflanzen zeichnen: erst alle deckenden Teile, dann die maskierten (Blätter). Schatten: kein Gras; ferne Kaskade nur grobe LODs, ohne Kleinzeug.
-fn draw_plants(rp: &mut wgpu::RenderPass<'_>, p: &Plants, models: &[ModelInfo], op: &wgpu::RenderPipeline, mask: &wgpu::RenderPipeline, shadow: Option<u8>) {
-    let Some(inst) = &p.inst else { return };
+fn draw_plants(rp: &mut wgpu::RenderPass<'_>, p: &Plants, models: &[ModelInfo], op: &wgpu::RenderPipeline, mask: &wgpu::RenderPipeline, shadow: Option<u8>) -> u32 {
+    let Some(inst) = &p.inst else { return 0 };
     if p.draws.is_empty() {
-        return;
+        return 0;
     }
+    let mut calls = 0;
     rp.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
     rp.set_vertex_buffer(0, p.vbuf.slice(..));
     rp.set_vertex_buffer(1, inst.slice(..));
@@ -761,9 +781,11 @@ fn draw_plants(rp: &mut wgpu::RenderPass<'_>, p: &Plants, models: &[ModelInfo], 
             let (s, n) = if k == 0 { (first, nop) } else { (first + nop, nmask) };
             if n > 0 && ni > 0 {
                 rp.draw_indexed(s..s + n, 0, d.start..d.start + ni);
+                calls += 1;
             }
         }
     }
+    calls
 }
 
 /// Wetter-Partikel nur zeichnen, wenn eine Art gewählt und die Stärke sichtbar ist (NaN = aus).
@@ -790,7 +812,7 @@ fn full(enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, pipe: &wgpu:
     rp.draw(0..3, 0..1);
 }
 
-fn draw_terrain(rp: &mut wgpu::RenderPass<'_>, chunks: &[ChunkGpu], list: &[u32]) -> u32 {
+fn draw_terrain(rp: &mut wgpu::RenderPass<'_>, chunks: &[ChunkGpu], list: &[u32], calls: &mut u32) -> u32 {
     let mut q = 0;
     for &i in list {
         let c = &chunks[i as usize];
@@ -800,17 +822,20 @@ fn draw_terrain(rp: &mut wgpu::RenderPass<'_>, chunks: &[ChunkGpu], list: &[u32]
             rp.set_vertex_buffer(1, b.slice(..ORG_BYTES));
             rp.draw_indexed(0..c.quads * 6, 0, 0..1);
             q += c.quads;
+            *calls += 1;
         }
     }
     q
 }
 
-fn draw_inst(rp: &mut wgpu::RenderPass<'_>, cube: &wgpu::Buffer, inst: &wgpu::Buffer, n: usize) {
-    if n > 0 {
-        rp.set_vertex_buffer(0, cube.slice(..));
-        rp.set_vertex_buffer(1, inst.slice(..(n * std::mem::size_of::<Inst>()) as u64));
-        rp.draw_indexed(0..36, 0, 0..n as u32);
+fn draw_inst(rp: &mut wgpu::RenderPass<'_>, cube: &wgpu::Buffer, inst: &wgpu::Buffer, n: usize) -> u32 {
+    if n == 0 {
+        return 0;
     }
+    rp.set_vertex_buffer(0, cube.slice(..));
+    rp.set_vertex_buffer(1, inst.slice(..(n * std::mem::size_of::<Inst>()) as u64));
+    rp.draw_indexed(0..36, 0, 0..n as u32);
+    1
 }
 
 #[cfg(test)]
@@ -827,7 +852,8 @@ mod tests {
         assert_eq!(&e.wx as *const _ as usize - base, scr + 16);
         assert_eq!(&e.post as *const _ as usize - base, scr + 32);
         assert_eq!(&e.fog as *const _ as usize - base, scr + 48);
-        assert_eq!(&e.lpos as *const _ as usize - base, scr + 64);
+        assert_eq!(&e.lod as *const _ as usize - base, scr + 64);
+        assert_eq!(&e.lpos as *const _ as usize - base, scr + 80);
         assert_eq!(std::mem::size_of::<Env>() % 16, 0);
     }
 
