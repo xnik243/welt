@@ -1,5 +1,5 @@
 // Abschluss aufs Bild: Szene + durchsichtige Schicht, Umgebungsverdeckung (Ultra+), Tiefenunschärfe und Farbsaum (Extrem),
-// Leere-Nebel und Lichtstrahlen (Ultra leicht, Extrem voll), Bloom, ACES, Farbe, Vignette.
+// Lichtstrahlen (Ultra leicht, Extrem voll), Bloom, ACES, Farbe, Vignette.
 @group(1) @binding(0) var t_scene: texture_2d<f32>;
 @group(1) @binding(1) var t_clear: texture_2d<f32>;
 @group(1) @binding(2) var t_depth: texture_2d<f32>;
@@ -83,41 +83,6 @@ fn gtao(pix: vec2<i32>, wp: vec3<f32>, dist: f32) -> f32 {
   return clamp(1.0 - occ / 6.0 * 1.8, 0.35, 1.0);
 }
 
-// Nebel der Leere unter den Inseln (unter y 4), von der Sonne/dem Mond angeleuchtet
-fn void_mist(col: vec3<f32>, wp: vec3<f32>, steps: i32) -> vec3<f32> {
-  let o = g.cam.xyz;
-  let rd = wp - o;
-  let len = length(rd);
-  let dir = rd / max(len, 0.001);
-  let top = 4.0;
-  let bot = -45.0;
-  // Strahlabschnitt innerhalb der Schicht bot..top
-  var t0 = 0.0;
-  var t1 = len;
-  if abs(dir.y) > 0.0001 {
-    let ta = (top - o.y) / dir.y;
-    let tb = (bot - o.y) / dir.y;
-    t0 = max(t0, min(ta, tb));
-    t1 = min(t1, max(ta, tb));
-  } else if o.y > top || o.y < bot { return col; }
-  if t1 <= t0 { return col; }
-  let st = (t1 - t0) / f32(steps);
-  let t = g.cam.w;
-  var trans = 1.0;
-  var acc = vec3<f32>(0.0);
-  let phase = 0.6 + 0.8 * pow(max(dot(dir, g.sun.xyz), 0.0), 4.0);
-  let lc = g.amb.xyz * 0.9 + g.sun_col.xyz * 0.25 * phase + vec3<f32>(0.02, 0.01, 0.04);
-  for (var k = 0; k < steps; k = k + 1) {
-    let p = o + dir * (t0 + (f32(k) + h2(wp.xz + f32(k))) * st);
-    let n = noise3(p * 0.07 + vec3<f32>(t * 0.08, -t * 0.02, t * 0.05)) * 0.65 + noise3(p * 0.19 - vec3<f32>(t * 0.05, 0.0, t * 0.11)) * 0.35;
-    let dens = smoothstep(top, top - 18.0, p.y) * smoothstep(0.32, 0.75, n) * 0.06;
-    let a = 1.0 - exp(-dens * st);
-    acc = acc + lc * a * trans;
-    trans = trans * (1.0 - a);
-  }
-  return col * trans + acc;
-}
-
 // Lichtstrahlen: vom Pixel zur Sonne auf dem Bildschirm, Himmel = Licht, Blöcke = Schatten
 fn god_rays(uv: vec2<f32>, steps: i32) -> vec3<f32> {
   let sc = g.vp * vec4<f32>(g.cam.xyz + g.sun.xyz * 300.0, 1.0);
@@ -166,12 +131,12 @@ fn fs_final(i: FO) -> @location(0) vec4<f32> {
     // Farbsaum zum Rand hin
     let off = (uv - 0.5) * 0.004;
     col = vec3<f32>(comp_uv(uv + off).r, col.g, comp_uv(uv - off).b);
-    // ferne Inseln weich (Tiefenunschärfe erst ab 48 m, voll ab 96 m; davor nie)
+    // Ferne leicht weich (Tiefenunschärfe ab 220 m, voll ab 480 m)
     if d < 1.0 {
       let hp = 1.0 / vec2<f32>(textureDimensions(t_half));
       let bl = (dec(textureSampleLevel(t_half, smp, uv + hp * vec2<f32>(-1.5, -1.5), 0.0).rgb) + dec(textureSampleLevel(t_half, smp, uv + hp * vec2<f32>(1.5, -1.5), 0.0).rgb)
               + dec(textureSampleLevel(t_half, smp, uv + hp * vec2<f32>(-1.5, 1.5), 0.0).rgb) + dec(textureSampleLevel(t_half, smp, uv + hp * vec2<f32>(1.5, 1.5), 0.0).rgb)) * 0.25;
-      col = mix(col, bl, smoothstep(48.0, 96.0, dist) * 0.85);
+      col = mix(col, bl, smoothstep(220.0, 480.0, dist) * 0.6);
     }
   }
   // Foto-Modus: Brennweite in Blöcken, davor und dahinter weich (8 Abgriffe im Kreis aus der halben Auflösung)
@@ -189,9 +154,6 @@ fn fs_final(i: FO) -> @location(0) vec4<f32> {
     }
   }
   if tier > 1.5 && g.par.z < 0.5 {
-    var steps = 4;
-    if tier > 2.5 { steps = 8; }
-    col = void_mist(col, wp, steps);
     var rs = 6;
     if tier > 2.5 { rs = 12; }
     col = col + god_rays(uv, rs);

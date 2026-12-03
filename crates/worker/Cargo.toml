@@ -1,0 +1,12 @@
+[package]
+name = "welt-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+welt-shared = { path = "../shared" }
+wasm-bindgen = "=0.2.100"

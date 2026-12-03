@@ -124,6 +124,8 @@ Biome: zuerst **Wiese** (Start), dann **Mischwald** und **Gebirge**. Später Sum
 
 ## 6. Spielablauf (Details in Phase 5)
 
+**Ziel (vom User am 03.12.2026 gewählt): Nebel und Herdfeuer.** Die Welt ist von grauem Nebel verschluckt. Die Spieler starten an einem fast erloschenen Herdfeuer auf der letzten hellen Lichtung. In jedem Biom bewacht ein Wächter einen Funken. Bringt man ihn zurück, weicht der Nebel in der nächsten Region, neue Biome werden begehbar, Händler und Handwerker ziehen in die Siedlung, neue Werkstätten und Materialien werden frei. Der Nebel ersetzt unsichtbare Wände (ohne passende Laterne schadet er) und spart Zeichenweite. Endziel: letzter Wächter, ganze Karte frei; danach schwere Dungeons, seltene Ausrüstung, große Bauprojekte.
+
 **Kreislauf:** erkunden → sammeln (Holz, Stein, Erz, Pflanzen) → Werkbank/Schmiede → bessere Werkzeuge und Rüstung → Basis bauen → Biom-Boss → nächstes Biom.
 
 - **Übernehmen aus Campus:** Inventar, Gegenstände, Gegner-KI, Kampfwerte, Dungeon-Generator, Chat, Emotes, Wetter.

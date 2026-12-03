@@ -59,8 +59,8 @@ fn sky(d: vec3<f32>, disc: bool) -> vec3<f32> {
   if g.par.z > 0.5 { return g.hor.xyz; }
   let up = clamp(d.y, -1.0, 1.0);
   var c = mix(g.hor.xyz, g.zen.xyz, pow(max(up, 0.0), 0.5));
-  // unten: dunstige Leere unter den Inseln
-  c = mix(c, g.hor.xyz * 0.6 + g.zen.xyz * 0.2, clamp(-up * 2.5, 0.0, 1.0));
+  // unten: Dunst über fernem Land (passt zum Nebel am Rand der Sichtweite)
+  c = mix(c, g.hor.xyz * 0.85, clamp(-up * 2.5, 0.0, 1.0));
   let sd = g.sky_dir.xyz;
   let dusk = g.amb.w;
   let s = max(dot(d, sd), 0.0);

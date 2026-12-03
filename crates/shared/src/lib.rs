@@ -1,31 +1,5 @@
-//! Campus: geteilte Regeln, Welt-Mathematik und Protokoll für Server und Browser.
-pub mod blueprints;
-pub mod blueprints_v2;
-mod bp_flora;
-mod bp_furniture;
-mod bp_interiors;
-mod bp_library;
-mod bp_private;
-pub mod combat;
-pub mod content;
-pub mod economy;
-pub mod enchanting;
-pub mod enchants_data;
-pub mod equipment_data;
-pub mod farming;
-pub mod farming_data;
-pub mod instance;
-pub mod inventory;
-pub mod items;
-pub mod mobs_data;
-pub mod npc;
-pub mod questline_data;
-pub mod rpg;
-pub mod shape;
-pub mod stats;
+//! Gemeinsamer Kern von Server, Browser und Workern: Voxel-Daten, Generator, Gitter, Protokoll.
+pub mod gen;
 pub mod mesh;
 pub mod proto;
-pub mod skyblock;
-pub mod time;
-pub mod world;
-pub mod worldedit;
+pub mod vox;
