@@ -512,6 +512,17 @@ def main():
     (OUT / "water.bin").write_bytes(enc(wg, none_zero=True).tobytes())
     p = pois(f, osm, h, bridges, shapes, start[0] if start else None, rivers, wg)
     (OUT / "world_pois.json").write_text(json.dumps(p, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    # Schritt 4/5: Stadt (Ruinen, Bauwerke, Strömung), Karte, Fernsicht – Module neben dieser Datei
+    import fern
+    import karte
+    import stadt
+    extra = stadt.load_extra(f, RAW, fetch, log, OVERPASS)
+    heroes, lines_, inn_line = stadt.export(f, osm, extra, h_raw, h, wl, wg, WATER_RES, bridges, shapes, rivers, OUT, log)
+    karte.base(f, h, m, osm, extra, RES, OUT / "map_base.webp")
+    log("Karte: %d Orte, %d Straßenzüge, %d Wahrzeichen/Brücken" % karte.labels(f, osm, extra, heroes, lines_, inn_line, OUT / "map_labels.json"))
+    far = fern.far_dgm(f, RAW, fetch, log, WCS, FRAME_M, Y0_M, Y_SPAN)
+    if far is not None:
+        (OUT / "far_height.bin").write_bytes(far[0].tobytes())
     meta = {
         "name": "Innsbruck", "crs": "EPSG:31254", "origin_latlon": ORIGIN_LATLON, "origin_gk": [f.e0, f.n0],
         "world_to_gk": "E = frame_gk[0] + x, N = frame_gk[1] - z (x nach Osten, z nach Süden, y nach oben)",
@@ -521,12 +532,16 @@ def main():
         "water_res_m": WATER_RES, "water_grid": f.n // int(WATER_RES / RES), "water_encoding": "u16 LE wie Höhe, 0 = kein Wasser",
         "mask_bits": {"0": "Wald", "1": "Wasser/Flussbett", "2": "Weg/Straße", "3": "Fels/Geröll", "4": "Stadt/Ruinen-Zone", "5": "Gebäude-Grundriss", "6": "Brücke", "7": "frei"},
         "start": start[0] if start else None,
+        "flow_encoding": "i8 × 2 je Wasserpunkt (x, z), m/s × 50, Teiche 0",
+        "far_grid": fern.FAR_N if far is not None else 0, "far_res_m": far[1] if far is not None else 0.0,
+        "far_sample_at": "Punkt (i, j) bei Welt x = (i + 0.5) * far_res_m, z = (j + 0.5) * far_res_m (ganzer Weltrahmen)",
         "sources": [
             {"what": "Höhen", "from": f"Land Tirol, WCS {COVERAGE}", "license": "CC BY 4.0", "credit": "Datenquelle: Land Tirol – data.tirol.gv.at"},
             {"what": "Karten", "from": "OpenStreetMap über Overpass", "license": "ODbL 1.0", "credit": "© OpenStreetMap contributors"},
+            {"what": "Fernsicht", "from": f"Land Tirol, WCS {fern.COVERAGE}", "license": "CC BY 4.0", "credit": "Datenquelle: Land Tirol – data.tirol.gv.at"},
         ],
         "checks": res, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
-        "sha256": {n: hashlib.sha256((OUT / n).read_bytes()).hexdigest() for n in ("terrain_height.bin", "terrain_mask.bin", "water.bin", "world_pois.json")},
+        "sha256": {n: hashlib.sha256((OUT / n).read_bytes()).hexdigest() for n in ("terrain_height.bin", "terrain_mask.bin", "water.bin", "world_pois.json", "flow.bin", "stadt.json") + (("far_height.bin",) if far is not None else ())},
     }
     (OUT / "world_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     preview(f, h, m, start, OUT / "preview_innsbruck.png", ROOT / "abnahme" / "innsbruck" / "preview_innsbruck.png")

@@ -42,6 +42,10 @@
   53.68,
   7971.0
  ],
+ "flow_encoding": "i8 × 2 je Wasserpunkt (x, z), m/s × 50, Teiche 0",
+ "far_grid": 256,
+ "far_res_m": 64.0,
+ "far_sample_at": "Punkt (i, j) bei Welt x = (i + 0.5) * far_res_m, z = (j + 0.5) * far_res_m (ganzer Weltrahmen)",
  "sources": [
   {
    "what": "Höhen",
@@ -54,6 +58,12 @@
    "from": "OpenStreetMap über Overpass",
    "license": "ODbL 1.0",
    "credit": "© OpenStreetMap contributors"
+  },
+  {
+   "what": "Fernsicht",
+   "from": "Land Tirol, WCS Gelaendemodell_5m_M28",
+   "license": "CC BY 4.0",
+   "credit": "Datenquelle: Land Tirol – data.tirol.gv.at"
   }
  ],
  "checks": [
@@ -113,11 +123,14 @@
    "detail": "Welt [8457.0, 53.68, 7971.0], Seehöhe 573.7 m, 80 m zum Wasser, Neigung 0.009, Stadtnähe False"
   }
  ],
- "generated": "2026-12-03T23:12:50",
+ "generated": "2026-12-04T00:32:28",
  "sha256": {
   "terrain_height.bin": "bf00b54ab7c55cdb0887a26e5ae36f818268ae307632ef0916b7f7b7b1651bc9",
   "terrain_mask.bin": "e4dc779ef69d1c1cd936d4bf916ee7590565382697f3561c28aed647722ead08",
   "water.bin": "495b2a6bd33be9cc7c512cc7e7cee01d6c262a05b88f6ddb5b168bf71a47bf3b",
-  "world_pois.json": "a527420946ac1027c4841024ade9f710a700623d2eef2676b8a3c8e69d17486b"
+  "world_pois.json": "a527420946ac1027c4841024ade9f710a700623d2eef2676b8a3c8e69d17486b",
+  "flow.bin": "adfb2b69a40f214ede7cbcf00d76b251b566bba9af0b9e572f3d9e1a969e8d67",
+  "stadt.json": "5b278e4187c1e4b764ddba3146cf744501f9e422815c53a71232e42a45a87de3",
+  "far_height.bin": "5293c36f9d5ff2fa81d5a87858832b50ff65e5fcf90e5a9d0d99f8203221cb60"
  }
 }

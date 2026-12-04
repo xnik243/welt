@@ -7,6 +7,8 @@
 //!
 //! terrain.bin: echtes Gelände aus raw_data/geo (tools/geo_pipeline), Format in welt_shared::geo.
 //! Aufruf nur Gelände: cargo run -p welt-pack --release -- --nur-gelaende
+mod stadt;
+
 use image::{imageops::FilterType, DynamicImage, RgbImage, RgbaImage};
 use std::collections::HashMap;
 use std::path::Path;
@@ -243,7 +245,8 @@ fn ground() {
     save(DynamicImage::ImageRgb8(norm), "boden_norm.jpg");
 }
 
-/// Gelände-Rohdaten aus raw_data/geo zu web/assets/terrain.bin packen (u16-Raster zeilenweise als Differenzen, dann Deflate).
+/// Gelände-Rohdaten aus raw_data/geo zu web/assets/terrain.bin packen (u16-Raster zeilenweise als Differenzen, dann Deflate),
+/// dazu Strömung, grobe Fernsicht-Höhen und die Stadt (Gebäude, Brücken, Wahrzeichen) sowie Karte und Ortsnamen für Taste M.
 fn terrain() {
     let dir = Path::new("raw_data/geo");
     let Ok(meta) = std::fs::read_to_string(dir.join("world_meta.json")) else {
@@ -270,32 +273,42 @@ fn terrain() {
         }
         out
     };
+    let far_n = f("far_grid") as usize;
+    let city: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("stadt.json")).expect("stadt.json")).expect("stadt.json");
     let blobs = [
         delta(read("terrain_height.bin", n * n * 2), n),
         read("terrain_mask.bin", n * n),
         delta(read("water.bin", wn * wn * 2), wn),
+        read("flow.bin", wn * wn * 2),
+        delta(read("far_height.bin", far_n * far_n * 2), far_n),
+        stadt::encode(&city, f("data_x0") as f32, f("data_z0") as f32, f("size_m") as f32),
     ]
     .map(|b| miniz_oxide::deflate::compress_to_vec(&b, 9));
     let start = &m["start"];
-    let mut out = b"WT01".to_vec();
+    let mut out = b"WT02".to_vec();
     for v in [m["frame_gk"][0].as_f64().unwrap(), m["frame_gk"][1].as_f64().unwrap()] {
         out.extend(v.to_le_bytes());
     }
     for v in [f("data_x0"), f("data_z0"), f("size_m"), f("res_m"), f("y0_m"), f("y_span_m"), f("water_res_m"), start[0].as_f64().unwrap(), start[1].as_f64().unwrap(), start[2].as_f64().unwrap()] {
         out.extend((v as f32).to_le_bytes());
     }
-    for v in [n, wn, blobs[0].len(), blobs[1].len(), blobs[2].len()] {
+    for v in [n, wn, blobs[0].len(), blobs[1].len(), blobs[2].len(), blobs[3].len(), far_n] {
+        out.extend((v as u32).to_le_bytes());
+    }
+    out.extend((f("far_res_m") as f32).to_le_bytes());
+    for v in [blobs[4].len(), blobs[5].len()] {
         out.extend((v as u32).to_le_bytes());
     }
     for b in &blobs {
         out.extend(b);
     }
     std::fs::write(Path::new(OUT).join("terrain.bin"), &out).expect("schreiben");
-    for name in ["world_meta.json", "world_pois.json"] {
+    for name in ["world_meta.json", "world_pois.json", "map_base.webp", "map_labels.json"] {
         std::fs::copy(dir.join(name), Path::new(OUT).join(name)).expect(name);
     }
     welt_shared::geo::parse(&out).expect("terrain.bin lässt sich nicht wieder lesen");
-    println!("terrain.bin {} KB (Höhe {} KB, Maske {} KB, Wasser {} KB), {n}² Punkte", out.len() / 1024, blobs[0].len() / 1024, blobs[1].len() / 1024, blobs[2].len() / 1024);
+    let kb = blobs.each_ref().map(|b| b.len() / 1024);
+    println!("terrain.bin {} KB (Höhe {}, Maske {}, Wasser {}, Strömung {}, Fernsicht {}, Stadt {} KB), {n}² Punkte", out.len() / 1024, kb[0], kb[1], kb[2], kb[3], kb[4], kb[5]);
 }
 
 fn main() {

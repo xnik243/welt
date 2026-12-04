@@ -1,4 +1,5 @@
 //! Pflanzen-, Stein- und Bauwerk-Instanzen für die GPU sammeln: nur Spalten im (erweiterten) Sichtkegel, LOD je Instanz nach Abstand,
+//! Ruinen nah mit Fenstern, fern als Platten (`ruin_near`),
 //! ferne Bäume als Impostor (tree_impostors), Schattenbänder für die zwei Kaskaden, dazu das Flusswasser der sichtbaren Spalten.
 //! Ein: geladene Spalten (`Col`), Modelle, Auge, Blick, Stufe. Aus: Instanz-Bytes + Zeichenaufrufe (`PlantDraw`), Impostor-Bereich, Wasser.
 //! Tuning: `config` (REBUILD_MOVE, CULL_MARGIN, CULL_ALWAYS, imp_dist je Stufe) und `ranges` (LOD-Abstände je Art).
@@ -89,7 +90,8 @@ impl Foliage {
             }
             self.cols[0] += 1;
             self.water.extend_from_slice(&col.water);
-            for (list, small) in [(&col.big, false), (&col.small, true)] {
+            let ruin = if cd < cfg.ruin_near { &col.ruin } else { &col.ruin_far };
+            for (list, small) in [(&col.big, false), (&col.small, true), (ruin, false), (&col.bau, false)] {
                 if small && cd > config::SMALL_MAX * q {
                     continue;
                 }

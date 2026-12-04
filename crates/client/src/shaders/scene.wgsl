@@ -181,8 +181,21 @@ struct PIn {
   @location(7) im: u32,        // Modell | Tönung << 16
 };
 
+// Neigung um die Längsachse (Bögen, Dachplatten, Rampen): Byte 31 der Instanz als i8, ±127 = ±90°
+fn roll_of(im: u32) -> f32 {
+  return f32(bitcast<i32>(im) >> 24u) * (1.5708 / 127.0);
+}
+
+fn zrot(p: vec3<f32>, a: f32) -> vec3<f32> {
+  let c = cos(a);
+  let s = sin(a);
+  return vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+}
+
 fn plant_world(v: PIn) -> vec3<f32> {
-  let lp = v.p * v.isc;
+  var lp = v.p * v.isc;
+  let r = roll_of(v.im);
+  if r != 0.0 { lp = zrot(lp, r); }
   var w = v.ip.xyz + yrot(lp, v.ip.w);
   let k = f32(v.x.z) / 255.0;
   if k > 0.0 { w = w + wind(v.ip.xyz, lp, k, v.x.y == 1u); }
@@ -195,7 +208,7 @@ fn vsp(v: PIn) -> PO {
   let w = plant_world(v);
   o.pos = g.vp * vec4<f32>(w, 1.0);
   o.wp = w;
-  o.n = yrot(v.n.xyz / v.isc, v.ip.w);
+  o.n = yrot(zrot(v.n.xyz / v.isc, roll_of(v.im)), v.ip.w);
   o.layer = v.x.x | (v.x.w << 8u);
   if v.x.w >= 1u {
     // Quader: Textur nach Weltmaß (2 m je Kachel) auf der passenden Fläche
@@ -211,6 +224,13 @@ fn vsp(v: PIn) -> PO {
   let tn = f32((v.im >> 16u) & 255u) / 255.0;
   var c = v.col.rgb;
   if v.x.y == 1u || v.x.z > 0u { c = mix(c, c * vec3<f32>(1.25, 0.95, 0.55), tn * tn * 0.8) * (0.8 + 0.3 * tn); }
+  if v.x.w >= 1u {
+    // Quader (Ruinen, Bauwerke): Palette | Helligkeit << 3 (welt_shared::innsbruck_ruins::tint), 128 = neutral
+    let t = (v.im >> 16u) & 255u;
+    var pal = array<vec3<f32>, 8>(vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.12, 1.0, 0.8), vec3<f32>(1.1, 0.92, 0.88), vec3<f32>(0.92, 1.02, 0.94),
+      vec3<f32>(0.9, 0.96, 1.08), vec3<f32>(0.62, 0.62, 0.64), vec3<f32>(1.25, 1.25, 1.28), vec3<f32>(1.45, 1.12, 0.55));
+    c = c * pal[t & 7u] * (0.75 + 0.5 * f32(t >> 3u) / 31.0);
+  }
   let k = f32(v.x.z) / 255.0;
   o.col = vec4<f32>(c, select(1.0, 0.45 + 0.55 * sqrt(k), v.x.z > 0u));
   // Bäume (Modelle 0..19) gehen ab g.lod.x in den Impostor über
@@ -362,9 +382,10 @@ fn ripples(q: vec2<f32>, f: vec2<f32>, t: f32) -> f32 {
 @fragment
 fn fsw(i: WaO) -> @location(0) vec4<f32> {
   let t = g.cam.w;
+  // Strömung in m/s (Inn ~1,6, Sill ~2,4; Teiche 0: ruhig, nur langsames Kräuseln)
   let fl = i.d.yz;
-  let sp = clamp(length(fl) * 40.0, 0.3, 2.0);
-  let f = normalize(fl + vec2<f32>(0.00001, 0.0)) * sp;
+  let sp = min(length(fl), 2.5);
+  let f = fl * (min(sp, 2.5) / max(length(fl), 0.0001)) * 0.8;
   let e = 0.2;
   let h0 = ripples(i.wp.xz, f, t);
   let hx = ripples(i.wp.xz + vec2<f32>(e, 0.0), f, t);
@@ -379,7 +400,7 @@ fn fsw(i: WaO) -> @location(0) vec4<f32> {
   c = mix(c, sky(reflect(-v, n), false), fres);
   let hv = normalize(g.sun.xyz + v);
   c = c + g.sun_col.xyz * pow(max(dot(n, hv), 0.0), 220.0) * 2.5 * shadow_at(i.wp, vec3<f32>(0.0, 1.0, 0.0), 1.0) * step(0.0, g.sun.y);
-  let foam = smoothstep(0.45, 0.05, depth) * smoothstep(0.55, 0.75, h0 + 0.2 * sp);
+  let foam = smoothstep(0.45, 0.05, depth) * smoothstep(0.55, 0.75, h0 + 0.2 * sp) * smoothstep(0.3, 1.2, sp);
   c = mix(c, lit * 0.55, foam);
   let a = clamp(0.6 + depth * 0.3 + fres * 0.3, 0.0, 0.96) * smoothstep(0.0, 0.12, depth);
   return vec4<f32>(out_scene(fog_mix(c, i.wp)), a);

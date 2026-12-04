@@ -18,7 +18,7 @@ pub(crate) fn rnd(x: i32, z: i32, s: u32) -> f32 {
 }
 
 /// Wertrauschen 0..1, weich interpoliert.
-fn noise(x: f32, z: f32, s: u32) -> f32 {
+pub(crate) fn noise(x: f32, z: f32, s: u32) -> f32 {
     let (xi, zi) = (x.floor(), z.floor());
     let (fx, fz) = (x - xi, z - zi);
     let (u, v) = (fx * fx * (3.0 - 2.0 * fx), fz * fz * (3.0 - 2.0 * fz));
@@ -91,14 +91,43 @@ fn top(seed: u32, x: f32, z: f32, t: f32, h: f32) -> u8 {
     }
 }
 
-/// Dichte an einer Probe ohne Änderungen (gleiche Formel wie `vox`).
+/// Dichte an einer Probe ohne Änderungen (gleiche Formel wie `vox`, mit Brückenfahrbahn).
 pub fn density(seed: u32, x: i32, y: i32, z: i32) -> u8 {
-    (128.0 + (height(seed, x as f32, z as f32) - y as f32) * SLOPE).clamp(0.0, 255.0) as u8
+    let d = (128.0 + (height(seed, x as f32, z as f32) - y as f32) * SLOPE).clamp(0.0, 255.0) as u8;
+    d.max(deck_d(deck(x as f32, z as f32), y))
 }
 
-/// Dichte und Material einer Zelle aus Spaltenhöhe, Steigung und oberstem Material der Spalte.
+/// Keine Brücke über dieser Stelle.
+pub const NO_DECK: (f32, f32) = (-1e9, 0.0);
+
+/// Begehbare Brückenfahrbahn (Oberkante, Abstand zum seitlichen Rand) aus den Stadtdaten oder NO_DECK.
+pub fn deck(x: f32, z: f32) -> (f32, f32) {
+    geo::get().city.deck(x, z).unwrap_or(NO_DECK)
+}
+
+/// Dichte der Fahrbahnplatte (city::DECK_T dick, Ränder weich) an Höhe y.
 #[inline]
-pub fn vox(h: f32, slope: f32, y: i32, top: u8) -> Vox {
+fn deck_d(dk: (f32, f32), y: i32) -> u8 {
+    if dk.0 < -1e8 {
+        return 0;
+    }
+    let yf = y as f32;
+    (128.0 + (dk.0 - yf).min(yf - (dk.0 - crate::city::DECK_T)).min(dk.1) * SLOPE).clamp(0.0, 255.0) as u8
+}
+
+/// Dichte und Material einer Zelle aus Spaltenhöhe, Steigung, oberstem Material der Spalte und Brückenfahrbahn darüber.
+#[inline]
+pub fn vox(h: f32, slope: f32, y: i32, top: u8, dk: (f32, f32)) -> Vox {
+    let v = ground(h, slope, y, top);
+    let dd = deck_d(dk, y);
+    if dd > v.d {
+        return Vox { d: dd, m: if dd >= SURF { mat::PAVE } else { mat::AIR } };
+    }
+    v
+}
+
+#[inline]
+fn ground(h: f32, slope: f32, y: i32, top: u8) -> Vox {
     let depth = h - y as f32;
     let d = (128.0 + depth * SLOPE).clamp(0.0, 255.0) as u8;
     if d < SURF {
@@ -123,18 +152,21 @@ pub struct Heights {
     pub n: i32,
     pub h: Vec<f32>,
     pub top: Vec<u8>,
+    /// Brückenfahrbahn je Punkt (NO_DECK, wo keine ist)
+    pub deck: Vec<(f32, f32)>,
 }
 
 impl Heights {
     pub fn new(seed: u32, x0: i32, z0: i32, n: i32) -> Heights {
-        let (mut h, mut tp) = (Vec::with_capacity((n * n) as usize), Vec::with_capacity((n * n) as usize));
+        let (mut h, mut tp, mut dk) = (Vec::with_capacity((n * n) as usize), Vec::with_capacity((n * n) as usize), Vec::with_capacity((n * n) as usize));
         for i in 0..n * n {
             let (x, z) = ((x0 + i % n) as f32, (z0 + i / n) as f32);
             let s = shape(seed, x, z);
             h.push(s.0);
             tp.push(top(seed, x, z, s.2, s.0));
+            dk.push(deck(x, z));
         }
-        Heights { x0, z0, n, h, top: tp }
+        Heights { x0, z0, n, h, top: tp, deck: dk }
     }
     #[inline]
     pub fn at(&self, x: i32, z: i32) -> f32 {
@@ -143,6 +175,15 @@ impl Heights {
     #[inline]
     pub fn top_at(&self, x: i32, z: i32) -> u8 {
         self.top[((z - self.z0) * self.n + (x - self.x0)) as usize]
+    }
+    #[inline]
+    pub fn deck_at(&self, x: i32, z: i32) -> (f32, f32) {
+        self.deck[((z - self.z0) * self.n + (x - self.x0)) as usize]
+    }
+    /// Eine Zelle wie beim Generator (Gelände, darüber Fahrbahn).
+    #[inline]
+    pub fn cell(&self, x: i32, y: i32, z: i32) -> Vox {
+        vox(self.at(x, z), self.slope(x, z), y, self.top_at(x, z), self.deck_at(x, z))
     }
     /// Höhe zwischen den Rasterpunkten (bilinear); braucht x+1 und z+1 im Raster.
     pub fn lerp(&self, x: f32, z: f32) -> f32 {
@@ -161,6 +202,7 @@ impl Heights {
     /// Chunk-Lagen (cy), in denen die Oberfläche liegen kann.
     pub fn layers(&self) -> (i32, i32) {
         let (lo, hi) = self.h.iter().fold((f32::MAX, f32::MIN), |(a, b), &h| (a.min(h), b.max(h)));
+        let hi = self.deck.iter().fold(hi, |b, d| b.max(d.0));
         (((lo - 2.0) / CS as f32).floor().max(0.0) as i32, (((hi + 2.0) / CS as f32).floor() as i32).min(WY - 1))
     }
 }
@@ -173,8 +215,7 @@ pub fn chunk(seed: u32, k: Key) -> Vec<Vox> {
     for y in 0..CS {
         for z in 0..CS {
             for x in 0..CS {
-                let (wx, wz) = (o[0] + x, o[2] + z);
-                v.push(vox(hs.at(wx, wz), hs.slope(wx, wz), o[1] + y, hs.top_at(wx, wz)));
+                v.push(hs.cell(o[0] + x, o[1] + y, o[2] + z));
             }
         }
     }
@@ -189,8 +230,7 @@ pub fn padded(k: Key, hs: &Heights, out: &mut Vec<Vox>) {
     for y in 0..P {
         for z in 0..P {
             for x in 0..P {
-                let (wx, wz) = (o[0] + x, o[2] + z);
-                out.push(vox(hs.at(wx, wz), hs.slope(wx, wz), o[1] + y, hs.top_at(wx, wz)));
+                out.push(hs.cell(o[0] + x, o[1] + y, o[2] + z));
             }
         }
     }
@@ -262,6 +302,13 @@ pub fn fingerprint(seed: u32) -> u64 {
         let (x, z) = (g.x0 + rnd(i, 1, 0xF1A6) * g.size, g.z0 + rnd(i, 2, 0xF1A6) * g.size);
         let (h, wl, t) = shape(seed, x, z);
         for b in [h, wl, t].into_iter().flat_map(|v| v.to_bits().to_le_bytes()) {
+            f = (f ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    // Brückenfahrbahnen: Mitte jedes Linienstücks
+    for p in &g.city.pieces {
+        let d = deck((p.a[0] + p.b[0]) * 0.5, (p.a[2] + p.b[2]) * 0.5);
+        for b in [d.0, d.1].into_iter().flat_map(|v| v.to_bits().to_le_bytes()) {
             f = (f ^ b as u64).wrapping_mul(0x0100_0000_01b3);
         }
     }

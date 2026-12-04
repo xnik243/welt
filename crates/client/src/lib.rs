@@ -1,5 +1,6 @@
 //! Browser-Spiel: Welt aus Seed + Änderungen, Spalten in Web Workern gemeshed, Laufen/Fliegen, Graben/Aufschütten,
 //! Leistungsanzeige (F3) und Messflug (?messflug). JS (web/main.js) liefert Eingaben, Netz und Worker-Ergebnisse.
+mod box_collision;
 mod config;
 mod foliage;
 mod foliage_culling;
@@ -37,13 +38,17 @@ pub(crate) struct Col {
     pub(crate) big: Vec<u8>,
     pub(crate) small: Vec<u8>,
     pub(crate) water: Vec<u8>,
+    /// Stadt-Quader (welt_shared::innsbruck_ruins): Ruinen nah, Ruinen fern, Bauwerke/Wahrzeichen
+    pub(crate) ruin: Vec<u8>,
+    pub(crate) ruin_far: Vec<u8>,
+    pub(crate) bau: Vec<u8>,
     /// Höhenbereich der Oberfläche (Welt-y) für den Sichtkegel-Test
     pub(crate) y: [f32; 2],
 }
 
 impl Col {
     fn new() -> Col {
-        Col { want: 1, have: 0, inflight: None, keys: Vec::new(), big: Vec::new(), small: Vec::new(), water: Vec::new(), y: [0.0, 0.0] }
+        Col { want: 1, have: 0, inflight: None, keys: Vec::new(), big: Vec::new(), small: Vec::new(), water: Vec::new(), ruin: Vec::new(), ruin_far: Vec::new(), bau: Vec::new(), y: [0.0, 0.0] }
     }
 }
 
@@ -129,7 +134,7 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, tier: u8, messflug: bool,
     Ok(Game {
         gfx,
         env: bytemuck::Zeroable::zeroed(),
-        t: Terrain { seed: 0, mods: HashMap::new() },
+        t: Terrain { seed: 0, mods: HashMap::new(), boxes: Default::default() },
         online: false,
         status: "Verbinde …".into(),
         pending: HashSet::new(),
@@ -292,11 +297,15 @@ impl Game {
             if matches!(art, 2 | 3 | 5) { col.small.extend_from_slice(rec) } else { col.big.extend_from_slice(rec) }
         }
         col.water = d.water;
+        (col.ruin, col.ruin_far, col.bau) = (d.ruin, d.ruin_far, d.bau);
+        let top = col.bau.chunks_exact(32).chain(col.ruin.chunks_exact(32)).map(|r| f32::from_le_bytes([r[4], r[5], r[6], r[7]]) + f32::from_le_bytes([r[20], r[21], r[22], r[23]])).fold(f32::MIN, f32::max);
         self.fol.dirty = true;
+        self.t.boxes.dirty = true;
         let old = std::mem::take(&mut col.keys);
         col.keys = d.chunks.iter().map(|c| c.0).collect();
         let (lo, hi) = col.keys.iter().fold((i32::MAX, i32::MIN), |(a, b), k| (a.min(k[1]), b.max(k[1])));
         col.y = if lo <= hi { [(lo * CS) as f32, ((hi + 1) * CS) as f32] } else { [0.0, 0.0] };
+        col.y[1] = col.y[1].max(top);
         self.stat.job_ms += (now - t) as f32;
         self.stat.jobs += 1;
         for k in old {
@@ -412,6 +421,7 @@ impl Game {
 struct Terrain {
     seed: u32,
     mods: HashMap<Key, (Vec<u8>, Vec<Vox>)>,
+    boxes: box_collision::Boxes,
 }
 
 impl Terrain {
@@ -433,7 +443,7 @@ impl Terrain {
             let w = (if dx == 1 { f.x } else { 1.0 - f.x }) * (if dy == 1 { f.y } else { 1.0 - f.y }) * (if dz == 1 { f.z } else { 1.0 - f.z });
             s += w * self.dens(x + dx, y + dy, z + dz);
         }
-        s >= SURF as f32
+        s >= SURF as f32 || self.boxes.hit(p)
     }
 
     /// Körper an Ort `p` (Füße) in Bewegungsrichtung `dir` blockiert?
@@ -558,7 +568,11 @@ impl Game {
         let ground = |x: f32, z: f32| Vec3::new(x, gen::height(seed, x, z), z);
         let at = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
         let mut lift = 0.0;
-        let (from, to) = match self.ort.as_str() {
+        let ort = match config::ORTE.iter().find(|o| o.0 == self.ort) {
+            Some((_, v)) => v.map(|f| f.to_string()).join(","),
+            None => self.ort.clone(),
+        };
+        let (from, to) = match ort.as_str() {
             "feuer" => (at(v.camp) + Vec3::new(4.5, 0.0, 3.0), at(v.camp)),
             "wald" => {
                 // dichtester Wald im Umkreis, Blick tiefer hinein
@@ -622,6 +636,7 @@ impl Game {
             self.pos = clamp_world(self.pos + v * dt);
             return;
         }
+        self.t.boxes.refresh(&self.cols, self.pos);
         walk(&self.t, &mut self.pos, &mut self.vel, &mut self.ground, wish * if run { 8.0 } else { 4.5 }, jump, dt);
     }
 
@@ -886,7 +901,7 @@ mod tests {
     #[test]
     fn landen_laufen_reinfallen() {
         welt_shared::geo::test_init();
-        let mut t = Terrain { seed: 20_261_203, mods: HashMap::new() };
+        let mut t = Terrain { seed: 20_261_203, mods: HashMap::new(), boxes: Default::default() };
         let s = welt_shared::geo::get().start;
         let (x, z) = (s[0] + 0.5, s[2] + 0.5);
         let h = gen::height(t.seed, x, z);

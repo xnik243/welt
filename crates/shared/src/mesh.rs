@@ -146,42 +146,13 @@ pub struct Done {
     pub chunks: Vec<(Key, Vec<u8>)>,
     /// Pflanzen und Ortsteile der Spalte (flora::encode, 32 Bytes je Stück)
     pub plants: Vec<u8>,
-    /// Flusswasser: Vierecke aus je 4 Eckpunkten [x, Spiegel, z, Tiefe, Fluss x, Fluss z] als f32 LE
+    /// Flusswasser: Vierecke aus je 4 Eckpunkten [x, Spiegel, z, Tiefe, Strömung x, Strömung z (m/s)] als f32 LE
     pub water: Vec<u8>,
-}
-
-/// Wasserfläche der Spalte im 2-m-Raster: nur Zellen, die ins Flussbett reichen; die Ränder stecken im Ufer.
-fn water(seed: u32, cx: i32, cz: i32, out: &mut Vec<u8>) {
-    const N: usize = 17;
-    let mut g = [[0f32; 3]; N * N];
-    let mut any = false;
-    for j in 0..N {
-        for i in 0..N {
-            let s = gen::shape(seed, (cx * CS + 2 * i as i32) as f32, (cz * CS + 2 * j as i32) as f32);
-            g[j * N + i] = [s.0, s.1, s.2];
-            any |= s.2 < 1.15;
-        }
-    }
-    if !any {
-        return;
-    }
-    let wl = |i: usize, j: usize| g[j.min(N - 1) * N + i.min(N - 1)][1];
-    for j in 0..N - 1 {
-        for i in 0..N - 1 {
-            let c = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
-            if c.iter().all(|&(a, b)| g[b * N + a][2] >= 1.15) {
-                continue;
-            }
-            for (a, b) in c {
-                let [h, w, _] = g[b * N + a];
-                // Fließrichtung = Gefälle des Spiegels
-                let fx = (wl(a.saturating_sub(1), b) - wl(a + 1, b)) * 0.25;
-                let fz = (wl(a, b.saturating_sub(1)) - wl(a, b + 1)) * 0.25;
-                let v = [(cx * CS + 2 * a as i32) as f32, w, (cz * CS + 2 * b as i32) as f32, w - h, fx, fz];
-                out.extend(v.iter().flat_map(|f| f.to_le_bytes()));
-            }
-        }
-    }
+    /// Stadt-Quader (innsbruck_ruins, 32 B wie `plants`): Ruinen nah (Fenster, Kronen), Ruinen fern (eine Platte je Kante),
+    /// Bauwerke und Wahrzeichen (immer)
+    pub ruin: Vec<u8>,
+    pub ruin_far: Vec<u8>,
+    pub bau: Vec<u8>,
 }
 
 impl Mesher {
@@ -195,7 +166,7 @@ impl Mesher {
             (lo, hi) = (lo.min(k[1] - 1), hi.max(k[1] + 1));
         }
         let (mut f, mut out) = (Vec::with_capacity(P * P * P), Vec::new());
-        let mut done = Done { col: job.col, chunks: Vec::new(), plants: Vec::new(), water: Vec::new() };
+        let mut done = Done { col: job.col, ..Default::default() };
         if self.flora.as_ref().is_none_or(|f| f.seed != job.seed) {
             self.flora = Some(Flora::new(job.seed));
         }
@@ -204,7 +175,8 @@ impl Mesher {
             fl.column(cx, cz, &hs, &mut ps);
             crate::flora::encode(&ps, &mut done.plants);
         }
-        water(job.seed, cx, cz, &mut done.water);
+        crate::innsbruck_water::column(job.seed, cx, cz, &mut done.water);
+        crate::innsbruck_ruins::column(job.col, &mut done.ruin, &mut done.ruin_far, &mut done.bau);
         for cy in lo.max(0)..=hi.min(WY - 1) {
             let k = [cx, cy, cz];
             gen::padded(k, &hs, &mut f);
