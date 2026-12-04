@@ -177,6 +177,7 @@ impl Mesher {
         }
         crate::innsbruck_water::column(job.seed, cx, cz, &mut done.water);
         crate::innsbruck_ruins::column(job.col, &mut done.ruin, &mut done.ruin_far, &mut done.bau);
+        crate::innsbruck_landmarks::column(job.col, &mut done.bau);
         for cy in lo.max(0)..=hi.min(WY - 1) {
             let k = [cx, cy, cz];
             gen::padded(k, &hs, &mut f);
