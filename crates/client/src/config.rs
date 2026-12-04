@@ -19,10 +19,10 @@ pub struct RenderLodConfig {
 }
 
 pub const TIERS: [RenderLodConfig; 4] = [
-    RenderLodConfig { radius: 8, small_q: 0.5, imp_dist: 90.0, imp_fade: 12.0, far_dist: 2600.0, ruin_near: 90.0 },
-    RenderLodConfig { radius: 12, small_q: 0.75, imp_dist: 140.0, imp_fade: 16.0, far_dist: 3500.0, ruin_near: 130.0 },
-    RenderLodConfig { radius: 16, small_q: 1.0, imp_dist: 190.0, imp_fade: 20.0, far_dist: 5000.0, ruin_near: 170.0 },
-    RenderLodConfig { radius: 20, small_q: 1.3, imp_dist: 240.0, imp_fade: 24.0, far_dist: 7000.0, ruin_near: 220.0 },
+    RenderLodConfig { radius: 8, small_q: 0.5, imp_dist: 90.0, imp_fade: 12.0, far_dist: 3000.0, ruin_near: 90.0 },
+    RenderLodConfig { radius: 12, small_q: 0.75, imp_dist: 140.0, imp_fade: 16.0, far_dist: 5000.0, ruin_near: 130.0 },
+    RenderLodConfig { radius: 16, small_q: 1.0, imp_dist: 190.0, imp_fade: 20.0, far_dist: 7000.0, ruin_near: 170.0 },
+    RenderLodConfig { radius: 20, small_q: 1.3, imp_dist: 240.0, imp_fade: 24.0, far_dist: 9000.0, ruin_near: 220.0 },
 ];
 
 pub fn tier(t: u8) -> &'static RenderLodConfig {
@@ -67,3 +67,11 @@ pub const ORTE: &[(&str, [f32; 5])] = &[
 
 /// Karte (Taste M): Rechtsklick oder Ortsliste versetzt den Spieler dorthin.
 pub const ALLOW_MAP_TELEPORT: bool = true;
+
+/// Höhennebel: Talboden (Welt-y, Inn ~570 m ü. A.), Abnahme je m Höhe, Dichte je m am Talboden (Tag, Zuschlag morgens, Zuschlag nachts).
+/// Kalibriert für die Fernsicht: 300 m im Tal ~40 % Nebel, 1,5 km fast zu, Nordkette-Gipfel aus 4 km noch als Umriss.
+pub const FOG_BASE_Y: f32 = 50.0;
+pub const FOG_K: f32 = 1.0 / 140.0;
+pub const FOG_DAY: f32 = 0.0018;
+pub const FOG_MORNING: f32 = 0.004;
+pub const FOG_NIGHT: f32 = 0.0015;

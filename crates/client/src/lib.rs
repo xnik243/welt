@@ -2,6 +2,7 @@
 //! Leistungsanzeige (F3) und Messflug (?messflug). JS (web/main.js) liefert Eingaben, Netz und Worker-Ergebnisse.
 mod box_collision;
 mod config;
+mod far_terrain;
 mod map_api;
 mod foliage;
 mod foliage_culling;
@@ -132,6 +133,10 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, tier: u8, messflug: bool,
     let mut gfx = Gfx::new(canvas, w, h).await.map_err(|e| JsValue::from_str(&e))?;
     let tier = tier.min(3);
     gfx.set_tier(tier);
+    if welt_shared::geo::loaded() {
+        let (fv, fi) = far_terrain::build();
+        gfx.set_far(&fv, &fi);
+    }
     Ok(Game {
         gfx,
         env: bytemuck::Zeroable::zeroed(),
@@ -796,7 +801,9 @@ impl Game {
         let eye = self.pos + Vec3::Y * EYE;
         let dir = self.look();
         let cfg = config::tier(self.tier);
-        let far = (self.radius * CS) as f32 + 64.0;
+        // Voxel-Sichtweite und Fernsicht (grobes Gelände bis zum Horizont, far_terrain)
+        let vox_r = (self.radius * CS) as f32;
+        let far = cfg.far_dist;
         let vp = Mat4::perspective_rh(config::FOV_Y_DEG.to_radians(), self.gfx.aspect(), config::NEAR, far) * Mat4::look_to_rh(eye, dir, Vec3::Y);
 
         // Sonne, Himmel, Licht (Tag 20 min)
@@ -828,18 +835,17 @@ impl Game {
             Mat4::orthographic_rh(cx - r, cx + r, cy - r, cy + r, -c.z - 500.0, -c.z + 500.0) * lview
         };
         let (lvp, lvp2) = (cascade(config::SHADOW_R[0]), cascade(config::SHADOW_R[1]));
-        // Morgennebel im Tal, tagsüber Dunst, nachts dichter
+        // Höhennebel über dem Inntal (fester Talboden, nicht der Startort): dicht im Tal und in den Schluchten, Gipfel ragen heraus
         let morning = smooth(0.35, 0.05, e) * (a.cos() > 0.0) as u8 as f32;
-        let fog_d = 0.006 + 0.016 * morning + 0.006 * (1.0 - day);
-        let fog_base = self.valley.map_or(60.0, |v| v.spawn[1] - 12.0);
+        let fog_d = config::FOG_DAY + config::FOG_MORNING * morning + config::FOG_NIGHT * (1.0 - day);
 
         let g = &mut self.env;
         g.vp = vp.to_cols_array_2d();
         g.ivp = vp.inverse().to_cols_array_2d();
         g.lvp = lvp.to_cols_array_2d();
         g.lvp2 = lvp2.to_cols_array_2d();
-        g.fog = [fog_d, fog_base, 0.035, self.look as f32];
-        g.lod = [cfg.imp_dist, cfg.imp_fade, far, far];
+        g.fog = [fog_d, config::FOG_BASE_Y, config::FOG_K, self.look as f32];
+        g.lod = [cfg.imp_dist, cfg.imp_fade, vox_r, far];
         g.cam = [eye.x, eye.y, eye.z, (t % 3600.0) as f32];
         g.sun = [ldir.x, ldir.y, ldir.z, strength];
         g.sun_col = [lcol.x, lcol.y, lcol.z, 1.0 + 1.2 * (1.0 - day)];

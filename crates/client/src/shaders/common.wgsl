@@ -150,7 +150,7 @@ fn fog_mix(c: vec3<f32>, wp: vec3<f32>) -> vec3<f32> {
   let sunf = pow(max(dot(dir, g.sun.xyz), 0.0), 6.0) * smoothstep(-0.05, 0.1, g.sky_dir.y);
   let fc = g.hor.xyz * 0.92 + g.sun_col.xyz * sunf * 0.18;
   var o = mix(c, fc, fh);
-  let f = clamp((d - g.hor.w * 0.55) / (g.hor.w * 0.45), 0.0, 1.0);
+  let f = clamp((d - g.hor.w * 0.8) / (g.hor.w * 0.2), 0.0, 1.0);
   return mix(o, sky(dir, false), f * f);
 }
 

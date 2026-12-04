@@ -76,6 +76,7 @@ const SCENE: &str = include_str!("shaders/scene.wgsl");
 const DOWN: &str = include_str!("shaders/down.wgsl");
 const FINAL: &str = include_str!("shaders/final.wgsl");
 const IMPOSTOR: &str = include_str!("shaders/impostor.wgsl");
+const FAR: &str = include_str!("shaders/far_terrain.wgsl");
 
 /// Offscreen-Ziele einer Stufe und Größe samt Bindungen.
 struct PostProcessTargets {
@@ -107,6 +108,7 @@ struct Pipes {
     water: wgpu::RenderPipeline,
     fire: wgpu::RenderPipeline,
     imp: wgpu::RenderPipeline,
+    far: wgpu::RenderPipeline,
 }
 
 /// Ein Modell aus modelle.bin: Höhe und Radius (m, Faktor 1), Art und je LOD (erster Index, deckende, maskierte Indizes).
@@ -158,6 +160,8 @@ pub struct Gfx {
     plants: Option<Plants>,
     pub models: Vec<ModelInfo>,
     water: Option<wgpu::Buffer>,
+    /// Fernsicht-Netz (far_terrain): Eckpunkte, Indizes, Anzahl Indizes
+    far: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     water_cap: u64,
     water_quads: u32,
     p_down: wgpu::RenderPipeline,
@@ -200,6 +204,7 @@ const PLANT_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Fl
 /// Pflanzen-Instanz (welt_shared::flora::encode): Ort + Drehung, Größe, Modell | Tönung << 16
 const PINST_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x3, 7 => Uint32];
 const WATER_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+const FAR_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32];
 const PLANT_BYTES: u64 = 32;
 const WATER_QUAD_BYTES: u64 = 96;
 
@@ -275,7 +280,7 @@ impl Gfx {
         let (hdr_fmt, hdr8) = if ok16 { (wgpu::TextureFormat::Rgba16Float, false) } else { (wgpu::TextureFormat::Rgba8Unorm, true) };
 
         let module = |src: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(format!("{COMMON}\n{src}").into()) });
-        let (m_scene, m_down, m_final) = (module(&format!("{SCENE}\n{IMPOSTOR}")), module(DOWN), module(FINAL));
+        let (m_scene, m_down, m_final) = (module(&format!("{SCENE}\n{IMPOSTOR}\n{FAR}")), module(DOWN), module(FINAL));
         let env = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<Env>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fr = wgpu::ShaderStages::FRAGMENT;
@@ -307,6 +312,7 @@ impl Gfx {
             wgpu::VertexBufferLayout { array_stride: PLANT_BYTES, step_mode: wgpu::VertexStepMode::Instance, attributes: &PINST_ATTRS },
         ];
         let water = [wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &WATER_ATTRS }];
+        let far = [wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &FAR_ATTRS }];
         let boxes = [
             wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &CUBE_ATTRS },
             wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Inst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &INST_ATTRS },
@@ -343,6 +349,7 @@ impl Gfx {
             water: pipe(&m_scene, &l_main, "vsw", "fsw", &water, Some(fmt), Some(wgpu::BlendState::ALPHA_BLENDING), ds(false, less, nb), None),
             fire: pipe(&m_scene, &l_main, "vs_fire", "fs_fire", &[], Some(fmt), Some(add), ds(false, less, nb), None),
             imp: crate::tree_impostors::pipeline(&device, &m_scene, &l_main, fmt, ds(true, less, nb).unwrap()),
+            far: pipe(&m_scene, &l_main, "vs_far", "fs_t", &far, Some(fmt), rep, ds(true, less, nb), back),
         };
         let direct = scene_pipes(format);
         let hdr = scene_pipes(hdr_fmt);
@@ -431,7 +438,7 @@ impl Gfx {
         });
         Ok(Gfx {
             surface, device, queue, config, direct, hdr, sh_solid, sh_inst, sh_plant, sh_leaf, bgl_sh, env_sh, bind_env1, samp_rep,
-            arr: [None, None, None], dummy_arr, plants: None, models: Vec::new(), water: None, water_cap: 0, water_quads: 0, p_down, p_bright, p_blur, p_final,
+            arr: [None, None, None], dummy_arr, plants: None, models: Vec::new(), water: None, far: None, water_cap: 0, water_quads: 0, p_down, p_bright, p_blur, p_final,
             bgl_main, bgl_two, bgl_post, bind_env, samp_lin, samp_cmp, env, t, idx, cube, inst,
             hdr_fmt, hdr8, tier: 0, ts, gpu_ms: 0.0, calls: 0, webgpu, srgb: format.is_srgb(), adapter_name,
         })
@@ -584,6 +591,15 @@ impl Gfx {
         p.draws.extend_from_slice(draws);
     }
 
+    /// Fernsicht-Netz hochladen (einmal beim Start).
+    pub fn set_far(&mut self, v: &[u8], idx: &[u32]) {
+        use wgpu::util::DeviceExt;
+        let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: v, usage: wgpu::BufferUsages::VERTEX });
+        let ib: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &ib, usage: wgpu::BufferUsages::INDEX });
+        self.far = Some((vb, ib, idx.len() as u32));
+    }
+
     /// Flusswasser: Vierecke à 4 Eckpunkte × 24 Bytes.
     pub fn set_water(&mut self, quads: &[u8]) {
         let q = (quads.len() as u64 / WATER_QUAD_BYTES).min(MAX_QUADS as u64);
@@ -725,6 +741,14 @@ impl Gfx {
     /// Nach dem Gelände: Pflanzen, Baum-Impostor, Würfel-Instanzen, Wasser (durchsichtig, zuletzt). Rückgabe: Draw-Calls.
     fn draw_scene_extra(&self, rp: &mut wgpu::RenderPass<'_>, p: &Pipes, n: usize, fire: bool) -> u32 {
         let mut calls = 0;
+        if let Some((vb, ib, n)) = &self.far {
+            // nach dem Voxel-Gelände: der Tiefentest verwirft es, wo Voxel davor liegen
+            rp.set_pipeline(&p.far);
+            rp.set_vertex_buffer(0, vb.slice(..));
+            rp.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            rp.draw_indexed(0..*n, 0, 0..1);
+            calls += 1;
+        }
         if let Some(pl) = &self.plants {
             calls += draw_plants(rp, pl, &self.models, &p.plant, &p.leaf, None);
             if let Some(inst) = &pl.inst {
