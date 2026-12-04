@@ -64,3 +64,6 @@ pub const ORTE: &[(&str, [f32; 5])] = &[
     ("sillschlucht", [8890.0, 9900.0, 25.0, 8890.0, 10250.0]),
     ("ueberblick", [8900.0, 9300.0, 350.0, 8200.0, 7600.0]),
 ];
+
+/// Karte (Taste M): Rechtsklick oder Ortsliste versetzt den Spieler dorthin.
+pub const ALLOW_MAP_TELEPORT: bool = true;

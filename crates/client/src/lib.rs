@@ -2,6 +2,7 @@
 //! Leistungsanzeige (F3) und Messflug (?messflug). JS (web/main.js) liefert Eingaben, Netz und Worker-Ergebnisse.
 mod box_collision;
 mod config;
+mod map_api;
 mod foliage;
 mod foliage_culling;
 mod gfx;

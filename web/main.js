@@ -1,6 +1,8 @@
 // Hauptthread: startet Spiel (wasm), Worker und Verbindung, lädt Modelle/Texturen, leitet Eingaben weiter.
 // ?stufe=0..3, ?messflug, ?look=a (stilisiert statt Texturen), ?zeit=0..1 (Tagesphase), ?ort=feuer|fluss|wald|ruine|kreis|x,z,Höhe,Ziel-x,Ziel-z (Luftbild)
 import init, { start, geo_init } from './pkg/welt_client.js?v=__V__';
+import { createMap } from './interactive_map.js?v=__V__';
+import { createRegionHud } from './region_hud.js?v=__V__';
 
 const canvas = document.getElementById('c');
 const mitte = document.getElementById('mitte');
@@ -28,6 +30,9 @@ try {
   text.textContent = 'Grafik nicht verfügbar: ' + e;
   throw e;
 }
+
+const karte = createMap(g, canvas);
+const hud = createRegionHud(g);
 
 // Modelle und Texturen im Hintergrund: Streifen-Bilder einmal dekodieren, je Lage und Mip-Stufe verkleinert hochladen
 const opts = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
@@ -85,6 +90,11 @@ addEventListener('keydown', (e) => {
     info.style.display = info.style.display === 'block' ? 'none' : 'block';
     return;
   }
+  if (!messflug && (e.code === 'KeyM' || (e.code === 'Escape' && karte.open))) {
+    e.preventDefault();
+    if (e.code === 'KeyM') karte.toggle(); else karte.close();
+    return;
+  }
   if (!locked()) return;
   e.preventDefault();
   g.key(e.code, true);
@@ -106,6 +116,8 @@ function frame(now) {
   const t0 = performance.now();
   g.frame(now, cpu);
   for (let n = idle.length; n > 0; n--) give(idle.shift());
+  karte.tick(now);
+  if (!messflug) hud.tick(now);
   for (let m; (m = g.take_out());) if (ws.readyState === 1) ws.send(m);
   cpu = performance.now() - t0;
 

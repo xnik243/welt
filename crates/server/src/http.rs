@@ -80,6 +80,7 @@ async fn page(State(app): State<App>, Path(path): Path<String>, RawQuery(q): Raw
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" => "image/jpeg",
+        "webp" => "image/webp",
         "ktx2" => "image/ktx2",
         "glb" => "model/gltf-binary",
         "bin" => "application/octet-stream",
